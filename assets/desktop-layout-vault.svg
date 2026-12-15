@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="Desktop layout protection">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#109887"/>
+      <stop offset="1" stop-color="#065f59"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="53" fill="url(#tile)"/>
+  <rect x="38" y="52" width="176" height="121" rx="15" fill="#f6fffc"/>
+  <rect x="49" y="63" width="154" height="91" rx="6" fill="#116e68"/>
+  <g fill="#dcfff1">
+    <rect x="61" y="80" width="15" height="15" rx="3"/>
+    <rect x="86" y="80" width="15" height="15" rx="3"/>
+    <rect x="111" y="80" width="15" height="15" rx="3"/>
+    <rect x="61" y="107" width="15" height="15" rx="3"/>
+    <rect x="86" y="107" width="15" height="15" rx="3"/>
+    <rect x="111" y="107" width="15" height="15" rx="3"/>
+  </g>
+  <path d="M111 173h27v23h-27z" fill="#f6fffc"/>
+  <rect x="89" y="194" width="70" height="10" rx="5" fill="#f6fffc"/>
+  <path d="M184 109C197 119 211 125 231 129L228 170C225 195 207 216 184 230C161 216 143 196 140 170L137 129C154 125 170 118 184 109Z" fill="#f6fffc"/>
+  <path d="M184 120C196 129 208 134 220 137L217 169C215 188 201 205 184 217C167 205 153 188 151 169L148 137C160 134 172 128 184 120Z" fill="#a5f4d3"/>
+  <path d="m164 165 15 15 26-30" fill="none" stroke="#086a60" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
