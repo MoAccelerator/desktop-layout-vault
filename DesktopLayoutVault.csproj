@@ -8,7 +8,7 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <AssemblyName>DesktopLayoutVault</AssemblyName>
     <RootNamespace>DesktopLayoutVault</RootNamespace>
-    <Version>1.5.1</Version>
+    <Version>1.6.0</Version>
     <ApplicationIcon>assets/desktop-layout-vault.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <DefaultItemExcludes>$(DefaultItemExcludes);release/**;recovery/**;verification/**</DefaultItemExcludes>

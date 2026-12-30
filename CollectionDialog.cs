@@ -6,9 +6,32 @@ internal static class CollectionDialog
 {
     public static CollectionResult? ShowDialog(IWin32Window? owner, LayoutStore store, CollectionPreset preset, string? renderPath = null)
     {
-        using var dialog = new CollectionWindow(store, preset, renderPath);
+        if (renderPath != null)
+        {
+            RenderPreview(renderPath, preset);
+            return null;
+        }
+        using var dialog = new CollectionWindow(store, preset);
         dialog.ShowDialog(owner);
         return dialog.Result;
+    }
+
+    // Render the same controls without constructing a file operation engine or querying Explorer.
+    internal static void RenderPreview(string path, CollectionPreset? preset = null)
+    {
+        if (preset is null)
+        {
+            string[] items = ["项目草图", "设计规范.pdf", "素材清单.xlsx", "交付文件", "会议纪要.docx"];
+            preset = new CollectionPreset("双屏工作区 · 示例", 48,
+            [
+                new("main", "屏幕 1 · 主屏 · 2560 × 1440", 2560, 1440, 96, true,
+                    Enumerable.Range(1, 24).Select(i => new CollectionIcon($"item-{i}", $"项目 {i}", 32 + i / 10 * 96, 24 + i % 10 * 96)).ToList(), false),
+                new("external", "屏幕 2 · 1920 × 1080", 1920, 1080, 96, false,
+                    items.Select((name, i) => new CollectionIcon(name, name, 32, 24 + i * 96)).ToList(), false)
+            ]);
+        }
+        using var dialog = new CollectionWindow(null, preset);
+        dialog.RenderOfflinePreview(path);
     }
 
     /// <summary>
@@ -89,39 +112,37 @@ internal static class CollectionDialog
     }
 
     /// <summary>Shared progress window for undo and resumed rollbacks; it cannot be closed while files are moving.</summary>
-    private sealed class OperationWindow : Form
+    internal sealed class OperationWindow : ChromeForm
     {
         private bool running = true;
 
         [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         public CollectionResult? Result { get; private set; }
 
-        public OperationWindow(string title, string message, LayoutStore store, Func<CollectionResult> work)
+        public OperationWindow(string title, string message, LayoutStore store, Func<CollectionResult> work) : base()
         {
             SuspendLayout();
-            AutoScaleDimensions = new SizeF(96F, 96F);
-            AutoScaleMode = AutoScaleMode.Dpi;
-            UiTheme.StyleForm(this);
             Text = title;
-            Icon = AppIcon.Shared;
-            ClientSize = new Size(560, 176);
-            FormBorderStyle = FormBorderStyle.FixedDialog;
+            ClientSize = new Size(562, 222);
             StartPosition = FormStartPosition.CenterParent;
-            MinimizeBox = MaximizeBox = false;
             ControlBox = false;
             ShowInTaskbar = false;
-            Padding = new Padding(26, 22, 26, 20);
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, BackColor = UiTheme.Background, Margin = Padding.Empty };
+            var root = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, BackColor = UiTheme.Background,
+                Padding = new Padding(26, 20, 26, 16), Margin = Padding.Empty
+            };
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            root.Controls.Add(UiTheme.MakeLabel(title, UiTheme.Subheading, UiTheme.Text), 0, 0);
-            var detail = UiTheme.MakeLabel(message, UiTheme.Body, UiTheme.TextMuted);
+            root.Controls.Add(UiTheme.MakeLabel("请保持程序运行", UiTheme.Subheading, UiTheme.Accent), 0, 0);
+            var detail = UiTheme.MakeLabel(message, UiTheme.Body, UiTheme.Text);
             detail.Margin = new Padding(0, 6, 0, 0);
             root.Controls.Add(detail, 0, 1);
             root.Controls.Add(new ActivityBar { Dock = DockStyle.Top, Height = 8, Margin = new Padding(0, 16, 0, 0) }, 0, 2);
-            var note = UiTheme.MakeLabel("请保持程序运行，不要关机或注销；完整清单保存在数据目录的 collection-operations 中。", UiTheme.Small, UiTheme.TextDim);
+            var note = UiTheme.MakeLabel("操作完成前请勿关机或注销。\n完整清单保存在数据目录的 collection-operations 文件夹中。", UiTheme.Small, UiTheme.TextMuted);
             note.Margin = new Padding(0, 6, 0, 0);
             root.Controls.Add(note, 0, 3);
             Controls.Add(root);
@@ -147,175 +168,137 @@ internal static class CollectionDialog
     }
 
     /// <summary>Second confirmation for undo. Restoring every unrelated icon is opt-in.</summary>
-    private sealed class UndoConfirmDialog : Form
+    internal sealed class UndoConfirmDialog : ChromeForm
     {
-        private readonly ToggleSwitch restoreAll = new("同时把其他图标恢复到收纳前位置") { Margin = new Padding(0, 4, 0, 0) };
-
+        private readonly ToggleSwitch restoreAll = new("同时把其他图标恢复到收纳前位置");
         public bool RestoreAll => restoreAll.Checked;
 
-        public UndoConfirmDialog(UndoSummary summary)
+        public UndoConfirmDialog(UndoSummary summary) : base()
         {
             SuspendLayout();
-            AutoScaleDimensions = new SizeF(96F, 96F);
-            AutoScaleMode = AutoScaleMode.Dpi;
-            UiTheme.StyleForm(this);
             Text = "确认撤回收纳";
-            Icon = AppIcon.Shared;
-            ClientSize = new Size(640, 470);
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            StartPosition = FormStartPosition.CenterParent;
-            MinimizeBox = MaximizeBox = false;
-            ShowInTaskbar = false;
-            Padding = new Padding(26, 20, 26, 18);
-
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, BackColor = UiTheme.Background, Margin = Padding.Empty };
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.Controls.Add(UiTheme.MakeLabel("撤回最近一次收纳", UiTheme.Heading, UiTheme.Text), 0, 0);
-            var intro = UiTheme.MakeLabel("把本次收纳的文件移回原路径，并恢复本次改动过的图标位置。", UiTheme.Body, UiTheme.TextMuted);
-            intro.Margin = new Padding(0, 4, 0, 12);
-            root.Controls.Add(intro, 0, 1);
-
-            var card = new RoundedPanel { Dock = DockStyle.Fill, Padding = new Padding(18, 12, 18, 12), Margin = new Padding(0, 0, 0, 12) };
-            var facts = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 6, BackColor = card.BackColor, Margin = Padding.Empty };
-            facts.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 104));
-            facts.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            AddFact(facts, 0, "完成时间", summary.CompletedAt.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss"), UiTheme.Text);
-            AddFact(facts, 1, "预设", summary.SourceName, UiTheme.Text);
-            AddFact(facts, 2, "收纳文件夹", string.IsNullOrEmpty(summary.FolderPath) ? "（本次没有移动文件）" : summary.FolderPath, UiTheme.Text);
-            AddFact(facts, 3, "移回项目", $"{summary.MoveCount} 项", UiTheme.Violet);
-            AddFact(facts, 4, "受影响图标", $"{summary.AffectedIconCount} 个", UiTheme.Accent);
-            AddFact(facts, 5, "操作清单", summary.OperationDirectory, UiTheme.TextDim);
-            card.Controls.Add(facts);
-            root.Controls.Add(card, 0, 2);
-
-            root.Controls.Add(restoreAll, 0, 3);
-            var hint = UiTheme.MakeLabel("默认关闭：收纳之后你自己调整过的其他图标保持现状。打开后，收纳前记录的全部图标位置都会被恢复。", UiTheme.Small, UiTheme.TextDim);
-            hint.MaximumSize = new Size(580, 0);
-            hint.Margin = new Padding(46, 2, 0, 8);
-            root.Controls.Add(hint, 0, 4);
-
-            var footer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, AutoSize = true, BackColor = UiTheme.Background, Margin = new Padding(0, 6, 0, 0) };
-            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            var warning = UiTheme.MakeLabel("原路径已有同名项目、文件已被修改或原位置被新图标占用时会停止并提示，不会覆盖。", UiTheme.Small, UiTheme.Amber);
-            warning.MaximumSize = new Size(360, 0);
-            warning.Anchor = AnchorStyles.Left;
-            footer.Controls.Add(warning, 0, 0);
-            var actions = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = UiTheme.Background, Anchor = AnchorStyles.Right, Margin = Padding.Empty };
-            var cancel = new VaultButton("取消") { DialogResult = DialogResult.Cancel };
-            var confirm = new VaultButton("确认撤回", ButtonKind.Primary) { DialogResult = DialogResult.OK, Margin = Padding.Empty };
-            actions.Controls.AddRange([cancel, confirm]);
-            footer.Controls.Add(actions, 1, 0);
-            root.Controls.Add(footer, 0, 5);
-            Controls.Add(root);
-            AcceptButton = confirm;
-            CancelButton = cancel;
-            ActiveControl = cancel;
+            var facts = BuildConfirmation(this, restoreAll, new VaultButton("确认撤回", ButtonKind.Primary),
+                "撤回最近一次收纳",
+                "把这次收纳的文件移回原路径，并恢复这次改动过的图标位置。",
+                "默认保留你后来调整的其他图标。打开后，收纳前记录的全部图标位置都会恢复。",
+                "如果原路径有同名项目、文件已修改或原位置被占用，操作会停止并提示，不会覆盖。");
+            AddFactRow(facts, 0, "完成时间", summary.CompletedAt.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss"), UiTheme.Text);
+            AddFactRow(facts, 1, "预设", summary.SourceName, UiTheme.Text);
+            AddFactRow(facts, 2, "收纳文件夹", string.IsNullOrEmpty(summary.FolderPath) ? "（本次没有移动文件）" : summary.FolderPath, UiTheme.Text);
+            AddFactRow(facts, 3, "移回项目", $"{summary.MoveCount} 项", UiTheme.Violet);
+            AddFactRow(facts, 4, "受影响图标", $"{summary.AffectedIconCount} 个", UiTheme.Accent);
+            AddFactRow(facts, 5, "操作清单", summary.OperationDirectory, UiTheme.TextMuted, small: true);
             ResumeLayout(false);
             PerformLayout();
-        }
-
-        private static void AddFact(TableLayoutPanel table, int row, string key, string value, Color valueColor)
-        {
-            table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            var keyLabel = UiTheme.MakeLabel(key, UiTheme.Small, UiTheme.TextMuted);
-            keyLabel.Margin = new Padding(0, 5, 8, 5);
-            var valueLabel = UiTheme.MakeLabel(value, row == 5 ? UiTheme.Small : UiTheme.Body, valueColor);
-            valueLabel.MaximumSize = new Size(440, 0);
-            valueLabel.Margin = new Padding(0, 4, 0, 4);
-            table.Controls.Add(keyLabel, 0, row);
-            table.Controls.Add(valueLabel, 1, row);
         }
     }
 
     /// <summary>Confirmation for resuming a rollback; restoring unrelated icon positions is opt-in, as for undo.</summary>
-    private sealed class ResumeConfirmDialog : Form
+    internal sealed class ResumeConfirmDialog : ChromeForm
     {
-        private readonly ToggleSwitch restoreAll = new("同时把其他图标恢复到操作前位置") { Margin = new Padding(0, 4, 0, 0) };
-
+        private readonly ToggleSwitch restoreAll = new("同时把其他图标恢复到操作前位置");
         public bool RestoreAll => restoreAll.Checked;
 
-        public ResumeConfirmDialog(PendingCollectionOperation op)
+        public ResumeConfirmDialog(PendingCollectionOperation op) : base()
         {
             SuspendLayout();
-            AutoScaleDimensions = new SizeF(96F, 96F);
-            AutoScaleMode = AutoScaleMode.Dpi;
-            UiTheme.StyleForm(this);
             Text = "继续回滚未完成的收纳";
-            Icon = AppIcon.Shared;
-            ClientSize = new Size(640, 470);
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            StartPosition = FormStartPosition.CenterParent;
-            MinimizeBox = MaximizeBox = false;
-            ShowInTaskbar = false;
-            Padding = new Padding(26, 20, 26, 18);
-
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, BackColor = UiTheme.Background, Margin = Padding.Empty };
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.Controls.Add(UiTheme.MakeLabel("继续回滚未完成的收纳", UiTheme.Heading, UiTheme.Text), 0, 0);
-            var intro = UiTheme.MakeLabel("按存在性把仍在收纳文件夹里的项目移回原路径，并恢复本次改动过的图标位置。", UiTheme.Body, UiTheme.TextMuted);
-            intro.MaximumSize = new Size(590, 0);
-            intro.Margin = new Padding(0, 4, 0, 12);
-            root.Controls.Add(intro, 0, 1);
-
-            var card = new RoundedPanel { Dock = DockStyle.Fill, Padding = new Padding(18, 12, 18, 12), Margin = new Padding(0, 0, 0, 12) };
-            var facts = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 6, BackColor = card.BackColor, Margin = Padding.Empty };
-            facts.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 104));
-            facts.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            var facts = BuildConfirmation(this, restoreAll, new VaultButton("继续回滚", ButtonKind.Warning),
+                "移回剩余项目",
+                "把仍在收纳文件夹里的项目移回原路径，并恢复这次改动过的图标位置。",
+                "默认只恢复本次摆放和移回的项目。打开后，操作前记录的全部图标位置都会恢复。",
+                "如果原路径有同名项目或收纳内容已变化，程序会保留双方并提示，不会覆盖文件。");
             AddFactRow(facts, 0, "预设", op.SourceName, UiTheme.Text);
             AddFactRow(facts, 1, "状态", DescribeStage(op.Stage), UiTheme.Amber);
             AddFactRow(facts, 2, "开始时间", op.CreatedAt.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss"), UiTheme.Text);
             AddFactRow(facts, 3, "收纳文件夹", string.IsNullOrEmpty(op.FolderPath) ? "（本次未创建）" : op.FolderPath, UiTheme.Text);
             AddFactRow(facts, 4, "涉及项目", $"{op.MoveCount} 项", UiTheme.Violet);
-            AddFactRow(facts, 5, "操作清单", op.OperationDirectory, UiTheme.TextDim, small: true);
-            card.Controls.Add(facts);
-            root.Controls.Add(card, 0, 2);
-
-            root.Controls.Add(restoreAll, 0, 3);
-            var hint = UiTheme.MakeLabel("默认关闭：只恢复本次摆放和移回的项目；中断之后你自己调整过的其他图标保持现状。打开后会把操作前记录的全部图标位置一并恢复。", UiTheme.Small, UiTheme.TextDim);
-            hint.MaximumSize = new Size(580, 0);
-            hint.Margin = new Padding(46, 2, 0, 8);
-            root.Controls.Add(hint, 0, 4);
-
-            var footer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, AutoSize = true, BackColor = UiTheme.Background, Margin = new Padding(0, 6, 0, 0) };
-            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            var warning = UiTheme.MakeLabel("原路径已有同名项目或收纳内容已变化时会保留双方并提示，不会覆盖任何文件。", UiTheme.Small, UiTheme.Amber);
-            warning.MaximumSize = new Size(360, 0);
-            warning.Anchor = AnchorStyles.Left;
-            footer.Controls.Add(warning, 0, 0);
-            var actions = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = UiTheme.Background, Anchor = AnchorStyles.Right, Margin = Padding.Empty };
-            var cancel = new VaultButton("取消") { DialogResult = DialogResult.Cancel };
-            var confirm = new VaultButton("继续回滚", ButtonKind.Warning) { DialogResult = DialogResult.OK, Margin = Padding.Empty };
-            actions.Controls.AddRange([cancel, confirm]);
-            footer.Controls.Add(actions, 1, 0);
-            root.Controls.Add(footer, 0, 5);
-            Controls.Add(root);
-            AcceptButton = confirm;
-            CancelButton = cancel;
-            ActiveControl = cancel;
+            AddFactRow(facts, 5, "操作清单", op.OperationDirectory, UiTheme.TextMuted, small: true);
             ResumeLayout(false);
             PerformLayout();
         }
     }
 
+    private static TableLayoutPanel BuildConfirmation(ChromeForm dialog, ToggleSwitch restoreAll, VaultButton confirm,
+        string heading, string description, string hintText, string warningText)
+    {
+        dialog.ClientSize = new Size(674, 522);
+        dialog.StartPosition = FormStartPosition.CenterParent;
+        dialog.ShowInTaskbar = false;
+        var root = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, BackColor = UiTheme.Background,
+            Padding = new Padding(24, 18, 24, 18), Margin = Padding.Empty
+        };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.Controls.Add(UiTheme.MakeLabel(heading, UiTheme.Heading, UiTheme.Text), 0, 0);
+        var intro = UiTheme.MakeLabel(description, UiTheme.Body, UiTheme.TextMuted);
+        intro.Margin = new Padding(0, 4, 0, 14);
+        root.Controls.Add(intro, 0, 1);
+
+        // Only the details scroll. Long paths must not displace the opt-in switch or commands.
+        var card = new RoundedPanel
+        {
+            Dock = DockStyle.Fill, Padding = new Padding(18, 10, 10, 10), Margin = new Padding(0, 0, 0, 12),
+            AccentStripe = confirm.Kind == ButtonKind.Warning ? UiTheme.Amber : UiTheme.Accent
+        };
+        var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = card.BackColor };
+        UiTheme.UseDarkScrollbars(scroll);
+        var facts = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, RowCount = 6,
+            BackColor = card.BackColor, Margin = Padding.Empty
+        };
+        facts.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 104));
+        facts.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        scroll.Controls.Add(facts);
+        card.Controls.Add(scroll);
+        root.Controls.Add(card, 0, 2);
+
+        restoreAll.Margin = Padding.Empty;
+        root.Controls.Add(restoreAll, 0, 3);
+        var hint = UiTheme.MakeLabel(hintText, UiTheme.Small, UiTheme.TextMuted);
+        hint.Margin = new Padding(46, 3, 0, 16);
+        root.Controls.Add(hint, 0, 4);
+
+        var footer = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, AutoSize = true,
+            BackColor = UiTheme.Background, Margin = Padding.Empty
+        };
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var warning = UiTheme.MakeLabel(warningText, UiTheme.Small, UiTheme.Amber);
+        warning.MaximumSize = new Size(380, 0);
+        warning.Anchor = AnchorStyles.Left;
+        footer.Controls.Add(warning, 0, 0);
+        var cancel = new VaultButton("取消") { DialogResult = DialogResult.Cancel };
+        confirm.DialogResult = DialogResult.OK;
+        confirm.Margin = Padding.Empty;
+        footer.Controls.Add(cancel, 1, 0);
+        footer.Controls.Add(confirm, 2, 0);
+        root.Controls.Add(footer, 0, 5);
+        dialog.Controls.Add(root);
+        dialog.AcceptButton = confirm;
+        dialog.CancelButton = cancel;
+        dialog.ActiveControl = cancel;
+        return facts;
+    }
+
     private static void AddFactRow(TableLayoutPanel table, int row, string key, string value, Color valueColor, bool small = false)
     {
         table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        var keyLabel = UiTheme.MakeLabel(key, UiTheme.Small, UiTheme.TextMuted);
-        keyLabel.Margin = new Padding(0, 5, 8, 5);
+        var keyLabel = UiTheme.MakeLabel(key, UiTheme.SmallBold, UiTheme.TextMuted);
+        keyLabel.Margin = new Padding(0, 6, 8, 5);
         var valueLabel = UiTheme.MakeLabel(value, small ? UiTheme.Small : UiTheme.Body, valueColor);
-        valueLabel.MaximumSize = new Size(440, 0);
+        valueLabel.MaximumSize = new Size(460, 0);
         valueLabel.Margin = new Padding(0, 4, 0, 4);
         table.Controls.Add(keyLabel, 0, row);
         table.Controls.Add(valueLabel, 1, row);
@@ -333,33 +316,33 @@ internal static class CollectionDialog
 
         public StatTile(string caption, Color accent)
         {
-            BackColor = UiTheme.Surface;
-            BorderColor = UiTheme.Blend(UiTheme.Border, accent, 0.3F);
+            Dock = DockStyle.Fill;
+            BackColor = UiTheme.Blend(UiTheme.Card, accent, 0.05F);
+            BorderColor = UiTheme.Blend(UiTheme.Border, accent, 0.24F);
             Radius = 10;
-            Padding = new Padding(14, 6, 14, 6);
-            Size = new Size(176, 68);
-            Margin = new Padding(0, 0, 12, 0);
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = BackColor, Margin = Padding.Empty };
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 58));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 42));
+            Padding = new Padding(12, 5, 12, 5);
+            Margin = new Padding(0, 0, 10, 0);
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = BackColor, Margin = Padding.Empty };
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             value = UiTheme.MakeLabel("—", UiTheme.Heading, accent);
-            value.Anchor = AnchorStyles.Left | AnchorStyles.Bottom;
-            var captionLabel = UiTheme.MakeLabel(caption, UiTheme.Small, UiTheme.TextMuted);
-            captionLabel.Anchor = AnchorStyles.Left | AnchorStyles.Top;
-            layout.Controls.Add(value, 0, 0);
-            layout.Controls.Add(captionLabel, 0, 1);
+            value.Anchor = AnchorStyles.Right;
+            var captionLabel = UiTheme.MakeLabel(caption, UiTheme.SmallBold, UiTheme.Text);
+            captionLabel.Anchor = AnchorStyles.Left;
+            layout.Controls.Add(captionLabel, 0, 0);
+            layout.Controls.Add(value, 1, 0);
             Controls.Add(layout);
         }
 
         public void SetValue(int? number) => value.Text = number?.ToString() ?? "—";
     }
 
-    private sealed class CollectionWindow : Form
+    private sealed class CollectionWindow : ChromeForm
     {
-        private readonly LayoutStore store;
+        private readonly LayoutStore? store;
         private readonly CollectionPreset preset;
-        private readonly OffscreenCollectionEngine engine;
-        private readonly string? renderPath;
+        private readonly OffscreenCollectionEngine? engine;
         private readonly List<DarkComboBox> mappings = new();
         private readonly RoundedPanel folderFrame = new() { Dock = DockStyle.Fill, BackColor = UiTheme.Surface, Padding = new Padding(12, 8, 12, 6), Radius = 9, Margin = new Padding(0, 0, 0, 0) };
         private readonly TextBox folderName = new()
@@ -369,10 +352,10 @@ internal static class CollectionDialog
         };
         private readonly Label destination = UiTheme.MakeLabel("", UiTheme.Small, UiTheme.TextMuted, autoSize: false);
         private readonly Label summary = UiTheme.MakeLabel("正在读取当前桌面…", UiTheme.Body, UiTheme.TextMuted, autoSize: false);
-        private readonly StatTile placedTile = new("按预设摆放的图标", UiTheme.Accent);
-        private readonly StatTile collectedTile = new("将移入文件夹的项目", UiTheme.Violet);
+        private readonly StatTile placedTile = new("按预设摆放", UiTheme.Accent);
+        private readonly StatTile collectedTile = new("移入文件夹", UiTheme.Violet);
         private readonly StatTile missingTile = new("不在桌面", UiTheme.TextMuted);
-        private readonly StatTile skippedTile = new("无法收纳 · 保持原样", UiTheme.Amber);
+        private readonly StatTile skippedTile = new("无法收纳", UiTheme.Amber);
         private readonly TextBox notes = new()
         {
             Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = UiTheme.Surface,
@@ -394,37 +377,30 @@ internal static class CollectionDialog
         private bool executing;
         private bool dirty;
         private int previewVersion;
-        private string[] warnings = [];
 
         [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         public CollectionResult? Result { get; private set; }
 
-        public CollectionWindow(LayoutStore store, CollectionPreset preset, string? renderPath)
+        public CollectionWindow(LayoutStore? store, CollectionPreset preset)
+            : base(resizable: true, minimize: true)
         {
             this.store = store;
             this.preset = preset;
-            this.renderPath = renderPath;
-            engine = new OffscreenCollectionEngine(store);
+            if (store != null) engine = new OffscreenCollectionEngine(store);
             SuspendLayout();
-            AutoScaleDimensions = new SizeF(96F, 96F);
-            AutoScaleMode = AutoScaleMode.Dpi;
-            UiTheme.StyleForm(this);
             Text = "按当前屏幕应用 · 收纳外屏图标";
-            Icon = AppIcon.Shared;
-            ClientSize = new Size(1080, 800);
-            MinimumSize = new Size(980, 760);
+            ClientSize = new Size(1040, 786);
+            MinimumSize = new Size(910, 658);
             StartPosition = FormStartPosition.CenterParent;
-            MinimizeBox = false;
-            MaximizeBox = false;
             BuildUi();
-            building = false;
             apply.Enabled = false;
-            // The first desktop read happens after the window is visible, off the UI thread.
-            Shown += async (_, _) =>
+            if (store != null)
             {
-                await RefreshScreensAsync(suggest: true);
-                if (this.renderPath != null && !IsDisposed) BeginInvoke(RenderAndClose);
-            };
+                building = false;
+                // The first desktop read happens after the window is visible, off the UI thread.
+                Shown += async (_, _) => await RefreshScreensAsync(suggest: true);
+            }
+            else ShowSample();
             FormClosing += (_, e) => { if (executing) e.Cancel = true; };
             FormClosed += (_, _) => { previewVersion++; CancelPreview(); };
             ResumeLayout(false);
@@ -433,33 +409,45 @@ internal static class CollectionDialog
 
         private void BuildUi()
         {
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(24, 18, 24, 14), ColumnCount = 1, RowCount = 8, BackColor = UiTheme.Background, Margin = Padding.Empty };
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 170));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 96));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 82));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
+            var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(20, 10, 20, 14), ColumnCount = 1, RowCount = 8, BackColor = UiTheme.Background, Margin = Padding.Empty };
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 54 + 40 * Math.Min(2, preset.Screens.Count)));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 90));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 50));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 84));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 76));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             Controls.Add(root);
 
-            var heading = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = UiTheme.Background, Margin = new Padding(0, 0, 0, 12) };
-            heading.Controls.Add(UiTheme.MakeLabel("应用已连接的屏幕，收纳未连接的屏幕", UiTheme.Heading, UiTheme.Text));
-            var sub = UiTheme.MakeLabel($"预设：{Short(preset.Name, 60)}  ·  {preset.Screens.Count} 屏  ·  {preset.Screens.Sum(s => s.Icons.Count)} 个图标", UiTheme.Small, UiTheme.TextMuted);
-            sub.Margin = new Padding(1, 4, 0, 0);
-            heading.Controls.Add(sub);
+            var heading = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, BackColor = UiTheme.Background, Margin = new Padding(0, 0, 0, 8) };
+            heading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            heading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            heading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            var title = UiTheme.MakeLabel("核对屏幕与收纳项目", UiTheme.Heading, UiTheme.Text);
+            title.Anchor = AnchorStyles.Left;
+            heading.Controls.Add(title, 0, 0);
+            var name = UiTheme.MakeLabel(preset.Name, UiTheme.Body, UiTheme.TextMuted, autoSize: false);
+            name.Margin = new Padding(16, 0, 12, 0);
+            name.Dock = DockStyle.Fill;
+            name.TextAlign = ContentAlignment.MiddleLeft;
+            name.AutoEllipsis = true;
+            heading.Controls.Add(name, 1, 0);
+            var totals = UiTheme.MakeLabel($"{preset.Screens.Count} 块屏幕  ·  {preset.Screens.Sum(s => s.Icons.Count)} 个图标", UiTheme.BodyBold, UiTheme.Accent);
+            totals.Anchor = AnchorStyles.Right;
+            heading.Controls.Add(totals, 2, 0);
             root.Controls.Add(heading, 0, 0);
 
-            var mappingCard = new RoundedPanel { Dock = DockStyle.Fill, Padding = new Padding(16, 10, 10, 8), Margin = new Padding(0, 0, 0, 12) };
+            var mappingCard = new RoundedPanel { Dock = DockStyle.Fill, Padding = new Padding(16, 10, 10, 8), Margin = new Padding(0, 0, 0, 10), AccentStripe = UiTheme.Accent };
             var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = mappingCard.BackColor };
             UiTheme.UseDarkScrollbars(scroll);
             var assignment = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, RowCount = preset.Screens.Count + 1, BackColor = mappingCard.BackColor, Margin = Padding.Empty, Padding = new Padding(0, 0, 8, 0) };
             assignment.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 46));
             assignment.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 54));
             assignment.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
-            assignment.Controls.Add(UiTheme.MakeLabel("预设中的屏幕", UiTheme.SmallBold, UiTheme.TextMuted), 0, 0);
-            assignment.Controls.Add(UiTheme.MakeLabel("对应当前哪块屏幕？", UiTheme.SmallBold, UiTheme.TextMuted), 1, 0);
+            assignment.Controls.Add(UiTheme.MakeLabel("预设中的屏幕", UiTheme.SmallBold, UiTheme.Accent), 0, 0);
+            assignment.Controls.Add(UiTheme.MakeLabel("对应当前屏幕或收纳到文件夹", UiTheme.SmallBold, UiTheme.TextMuted), 1, 0);
             for (int index = 0; index < preset.Screens.Count; index++)
             {
                 var screen = preset.Screens[index];
@@ -470,7 +458,7 @@ internal static class CollectionDialog
                 label.TextAlign = ContentAlignment.MiddleLeft;
                 label.AutoEllipsis = true;
                 assignment.Controls.Add(label, 0, index + 1);
-                var combo = new DarkComboBox { Dock = DockStyle.Fill, Margin = new Padding(3, 5, 3, 5) };
+                var combo = new DarkComboBox { Dock = DockStyle.Fill, Margin = new Padding(0, 4, 0, 4) };
                 combo.SelectedIndexChanged += (_, _) => { if (!building) _ = StartPreview(); };
                 mappings.Add(combo);
                 assignment.Controls.Add(combo, 1, index + 1);
@@ -479,7 +467,7 @@ internal static class CollectionDialog
             mappingCard.Controls.Add(scroll);
             root.Controls.Add(mappingCard, 0, 1);
 
-            var folderCard = new RoundedPanel { Dock = DockStyle.Fill, Padding = new Padding(16, 12, 16, 8), Margin = new Padding(0, 0, 0, 12) };
+            var folderCard = new RoundedPanel { Dock = DockStyle.Fill, Padding = new Padding(16, 9, 16, 7), Margin = new Padding(0, 0, 0, 10) };
             var folder = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, BackColor = folderCard.BackColor, Margin = Padding.Empty };
             folder.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 128));
             folder.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -511,12 +499,16 @@ internal static class CollectionDialog
             folderCard.Controls.Add(folder);
             root.Controls.Add(folderCard, 0, 2);
 
-            var stats = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, BackColor = UiTheme.Background, Margin = new Padding(0, 0, 0, 4) };
+            var stats = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, BackColor = UiTheme.Background, Margin = Padding.Empty };
+            // Constrain the panels to the allocated strip instead of their default 100px height.
+            stats.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            for (int i = 0; i < 4; i++) stats.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
             skippedTile.Margin = Padding.Empty;
             stats.Controls.AddRange([placedTile, collectedTile, missingTile, skippedTile]);
             root.Controls.Add(stats, 0, 3);
 
             summary.Dock = DockStyle.Fill;
+            summary.TextAlign = ContentAlignment.MiddleLeft;
             summary.AutoEllipsis = true;
             summary.Margin = new Padding(2, 2, 0, 4);
             root.Controls.Add(summary, 0, 4);
@@ -525,7 +517,7 @@ internal static class CollectionDialog
             issuesTab = tabs.AddPage("不在桌面 / 无法收纳", issues);
             root.Controls.Add(tabs, 0, 5);
 
-            var notesCard = new RoundedPanel { Dock = DockStyle.Fill, BackColor = UiTheme.Surface, Padding = new Padding(14, 10, 8, 8), Radius = 10, Margin = new Padding(0, 0, 0, 10) };
+            var notesCard = new RoundedPanel { Dock = DockStyle.Fill, BackColor = UiTheme.Surface, Padding = new Padding(14, 7, 8, 7), Radius = 10, Margin = new Padding(0, 0, 0, 10) };
             notesCard.Controls.Add(notes);
             UiTheme.UseDarkScrollbars(notes);
             UiTheme.AutoScrollBars(notes);
@@ -536,8 +528,10 @@ internal static class CollectionDialog
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             footer.Controls.Add(activity, 0, 0);
             footer.SetColumnSpan(activity, 2);
-            var caution = UiTheme.MakeLabel("会移动实际文件和文件夹。其他不属于此预设的桌面图标保持原位；完成后可在主窗口撤回。", UiTheme.Small, UiTheme.Amber);
-            caution.Anchor = AnchorStyles.Left;
+            var caution = UiTheme.MakeLabel("收纳会移动实际文件和文件夹，预设外的图标保持原位。完成后可在主窗口撤回。", UiTheme.Small, UiTheme.Amber, autoSize: false);
+            caution.Dock = DockStyle.Fill;
+            caution.TextAlign = ContentAlignment.MiddleLeft;
+            caution.Margin = new Padding(0, 0, 12, 0);
             footer.Controls.Add(caution, 0, 1);
             var actions = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = UiTheme.Background, Anchor = AnchorStyles.Right, Margin = Padding.Empty };
             refresh.Click += async (_, _) => await RefreshScreensAsync(suggest: false);
@@ -552,7 +546,7 @@ internal static class CollectionDialog
 
         private async Task RefreshScreensAsync(bool suggest)
         {
-            if (executing) return;
+            if (executing || engine is null) return;
             int version = ++previewVersion;
             CancelPreview();
             plan = null;
@@ -613,7 +607,7 @@ internal static class CollectionDialog
 
         private async Task BuildPreviewAsync(DesktopSnapshot? captured, CancellationToken token)
         {
-            if (building || executing) return;
+            if (building || executing || engine is null) return;
             int version = ++previewVersion;
             plan = null;
             files.Items.Clear();
@@ -643,34 +637,9 @@ internal static class CollectionDialog
                 });
                 if (IsDisposed || Disposing || previewVersion != version || token.IsCancellationRequested) return;
                 before = prepared.Snapshot;
-                warnings = prepared.Projection.Warnings.ToArray();
                 plan = prepared.Plan;
                 plan.SourcePresetJson = preset.OriginalJson ?? JsonSerializer.Serialize(preset, new JsonSerializerOptions { WriteIndented = true });
-                files.BeginUpdate();
-                foreach (var move in plan.Moves)
-                    files.Items.Add(new ListViewItem([Path.GetFileName(move.Source), move.IsDirectory ? "文件夹" : "文件", move.Source]));
-                files.EndUpdate();
-                issues.BeginUpdate();
-                foreach (var item in plan.MissingIcons) issues.Items.Add(new ListViewItem([item.Name, "不在桌面", item.Reason]));
-                foreach (var item in plan.SkippedIcons) issues.Items.Add(new ListViewItem([item.Name, "未收纳", item.Reason]));
-                issues.EndUpdate();
-                UiTheme.FitLastColumn(files);
-                UiTheme.FitLastColumn(issues);
-                tabs.SetTitle(filesTab, $"将移入文件夹的项目 · {plan.Moves.Count}");
-                tabs.SetTitle(issuesTab, $"不在桌面 / 无法收纳 · {plan.MissingIcons.Count + plan.SkippedIcons.Count}");
-                SetStats(plan);
-                string choices = string.Join("   /   ", mappings.Take(3).Select((combo, index) =>
-                    $"预设屏幕 {index + 1} → " + (combo.SelectedItem is MonitorChoice { Monitor: not null } choice ? $"当前屏幕 {choice.Number}" : "收纳")))
-                    + (mappings.Count > 3 ? $"   /   另 {mappings.Count - 3} 屏见上方" : "");
-                SetSummary(choices, UiTheme.Text);
-                destination.ForeColor = UiTheme.TextMuted;
-                destination.Text = plan.Moves.Count == 0 ? "本次没有需要移动的项目，不会创建空文件夹。" : "目标：" + plan.FolderPath;
-                notes.Text = (warnings.Length == 0 ? "" : string.Join("\r\n", warnings) + "\r\n")
-                    + "应用前会保存当前布局、完整预设和逐项文件原路径。完成后可在主窗口点击“撤回上次收纳”。\r\n"
-                    + (plan.MissingIcons.Count > 0 ? "不在桌面的图标可能已被收纳、改名或移走，本次不会再次移动。\r\n" : "")
-                    + (string.IsNullOrWhiteSpace(preset.Notes) ? "" : preset.Notes);
-                apply.Text = plan.Moves.Count > 0 ? "应用并收纳" : "应用当前屏幕布局";
-                apply.Enabled = plan.VisibleTargets.Count > 0 || plan.Moves.Count > 0;
+                ShowPlan(plan, prepared.Projection.Warnings);
                 dirty = false;
             }
             catch (OperationCanceledException) { /* Superseded by a newer preview. */ }
@@ -689,9 +658,62 @@ internal static class CollectionDialog
             }
         }
 
+        private void ShowSample()
+        {
+            var main = preset.Screens.FirstOrDefault(s => s.Primary) ?? preset.Screens[0];
+            var monitor = new MonitorState("DEMO", 0, 0, main.Width, main.Height, true, main.Dpi);
+            before = new DesktopSnapshot([], [monitor], 48, 0) { GridSpacingX = 96, GridSpacingY = 96 };
+            folderName.Text = "外屏图标收纳-示例";
+            plan = new CollectionPlan { FolderPath = @"示例桌面\" + folderName.Text };
+            for (int i = 0; i < mappings.Count; i++)
+            {
+                var screen = preset.Screens[i];
+                mappings[i].Items.Add(new MonitorChoice(null, 0));
+                mappings[i].Items.Add(new MonitorChoice(monitor, 1));
+                mappings[i].SelectedIndex = screen == main ? 1 : 0;
+                foreach (var item in screen.Icons)
+                {
+                    if (screen == main)
+                        plan.VisibleTargets.Add(new DesktopIcon(item.Id, item.Name, (int)item.X, (int)item.Y));
+                    else
+                        plan.Moves.Add(new CollectionMove { Source = @"示例桌面\" + item.Name, IsDirectory = !Path.HasExtension(item.Name) });
+                }
+            }
+            ShowPlan(plan, ["本图使用模拟桌面，未读取或移动任何桌面项目。"]);
+        }
+
+        private void ShowPlan(CollectionPlan plan, IReadOnlyList<string> warnings)
+        {
+            files.BeginUpdate();
+            foreach (var move in plan.Moves)
+                files.Items.Add(new ListViewItem([Path.GetFileName(move.Source), move.IsDirectory ? "文件夹" : "文件", move.Source]));
+            files.EndUpdate();
+            issues.BeginUpdate();
+            foreach (var item in plan.MissingIcons) issues.Items.Add(new ListViewItem([item.Name, "不在桌面", item.Reason]));
+            foreach (var item in plan.SkippedIcons) issues.Items.Add(new ListViewItem([item.Name, "未收纳", item.Reason]));
+            issues.EndUpdate();
+            UiTheme.FitLastColumn(files);
+            UiTheme.FitLastColumn(issues);
+            tabs.SetTitle(filesTab, $"将移入文件夹的项目 · {plan.Moves.Count}");
+            tabs.SetTitle(issuesTab, $"不在桌面 / 无法收纳 · {plan.MissingIcons.Count + plan.SkippedIcons.Count}");
+            SetStats(plan);
+            string choices = string.Join("   /   ", mappings.Take(3).Select((combo, index) =>
+                $"预设屏幕 {index + 1} → " + (combo.SelectedItem is MonitorChoice { Monitor: not null } choice ? $"当前屏幕 {choice.Number}" : "收纳")))
+                + (mappings.Count > 3 ? $"   /   另 {mappings.Count - 3} 屏见上方" : "");
+            SetSummary(choices, UiTheme.Text);
+            destination.ForeColor = UiTheme.TextMuted;
+            destination.Text = plan.Moves.Count == 0 ? "本次没有需要移动的项目，不会创建空文件夹。" : "目标：" + plan.FolderPath;
+            notes.Text = (warnings.Count == 0 ? "" : string.Join("\r\n", warnings) + "\r\n")
+                + "应用前会保存当前布局、完整预设和逐项文件原路径。完成后可在主窗口点击“撤回上次收纳”。\r\n"
+                + (plan.MissingIcons.Count > 0 ? "不在桌面的图标可能已被收纳、改名或移走，本次不会再次移动。\r\n" : "")
+                + (string.IsNullOrWhiteSpace(preset.Notes) ? "" : preset.Notes);
+            apply.Text = plan.Moves.Count > 0 ? "应用并收纳" : "应用当前屏幕布局";
+            apply.Enabled = plan.VisibleTargets.Count > 0 || plan.Moves.Count > 0;
+        }
+
         private async Task ApplyAsync()
         {
-            if (executing || dirty || plan == null || !apply.Enabled) return;
+            if (executing || dirty || plan == null || !apply.Enabled || engine is null || store is null) return;
             var current = plan;
             CancelPreview();
             executing = true;
@@ -748,28 +770,31 @@ internal static class CollectionDialog
             summary.ForeColor = color;
         }
 
-        private void RenderAndClose()
+        internal void RenderOfflinePreview(string path)
         {
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(renderPath!))!);
-                using var bitmap = new Bitmap(Width, Height);
-                DrawToBitmap(bitmap, new Rectangle(Point.Empty, Size));
-                bitmap.Save(renderPath!, System.Drawing.Imaging.ImageFormat.Png);
-                File.WriteAllText(renderPath + ".json", JsonSerializer.Serialize(new
+                PrepareOfflinePreview();
+                Show();
+                UiTheme.FitLastColumn(files);
+                SavePreviewPng(path);
+                File.WriteAllText(path + ".json", JsonSerializer.Serialize(new
                 {
+                    Success = true, CornerRadius, Rounded = Region != null, RealWindowsTouched = false,
                     Preset = preset.Name, Screens = preset.Screens.Count, Prepared = plan != null, CanApply = apply.Enabled,
                     VisibleTargets = plan?.VisibleTargets.Count, FilesToCollect = plan?.Moves.Count,
                     Mappings = mappings.Select((combo, index) => new { Source = preset.Screens[index].Label, Selection = combo.SelectedItem?.ToString() }),
                     Missing = plan?.MissingIcons.Count, Skipped = plan?.SkippedIcons.Count,
                     CurrentGridSpacing = new { X = before.GridSpacingX, Y = before.GridSpacingY },
                     ProjectedRows = plan?.VisibleTargets.Select(icon => icon.Y).Distinct().Order().ToArray(),
-                    Summary = summary.Text, Notes = notes.Text, Theme = "dark", DeviceDpi, DesktopMutated = false
+                    Summary = summary.Text, Notes = notes.Text, Theme = "dark", DeviceDpi,
+                    UiTheme.PreviewScale, Width, Height, SyntheticDesktop = true, DesktopMutated = false
                 }, new JsonSerializerOptions { WriteIndented = true }));
             }
             catch (Exception exception)
             {
-                try { File.WriteAllText(renderPath + ".error.txt", exception.ToString()); } catch { /* Diagnostics only. */ }
+                Environment.ExitCode = 1;
+                try { File.WriteAllText(path + ".error.txt", exception.ToString()); } catch { /* Diagnostics only. */ }
             }
             finally { Close(); }
         }
@@ -789,7 +814,5 @@ internal static class CollectionDialog
             if (disposing) CancelPreview();
             base.Dispose(disposing);
         }
-
-        private static string Short(string value, int length) => value.Length > length ? value[..length] + "…" : value;
     }
 }

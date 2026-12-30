@@ -426,6 +426,7 @@ internal static class Verification
             WindowRescueVerification.Run(Test);
             WindowPositionVerification.Run(Test);
             PerformanceStabilityVerification.Run(Test);
+            ChromeUiVerification.Run(Test);
         }
         catch (Exception exception)
         {

@@ -1,5 +1,4 @@
 using System.Drawing.Drawing2D;
-using System.Drawing.Imaging;
 using System.Text.Json;
 
 namespace DesktopLayoutVault;
@@ -17,15 +16,36 @@ public static class HistoricalRecovery
 
     public static RecoveryDialogResult? ShowDialogWithOutcome(IWin32Window? owner, LayoutStore store, string? renderPath = null)
     {
+        if (renderPath is not null)
+        {
+            RenderPreview(renderPath);
+            return null;
+        }
         ArgumentNullException.ThrowIfNull(store);
         var records = LoadValidRecords(store.RootPath, out int rejected);
         if (records.Count == 0)
             throw new InvalidOperationException(rejected > 0
                 ? $"recovered-layouts 中有 {rejected} 个文件未通过历史网格校验，暂无可预览的记录。原始 Windows 缓存备份仍保留在数据目录中。"
                 : "还没有可预览的历史网格记录。原始 Windows 缓存备份仍保留在数据目录中。");
-        using var dialog = new RecoveryDialog(store, records, renderPath);
+        using var dialog = new RecoveryDialog(store, records);
         dialog.ShowDialog(owner);
         return dialog.Outcome;
+    }
+
+    // Standalone previews never load recovered files or query the monitor topology.
+    internal static void RenderPreview(string path)
+    {
+        static RecoveredGrid SampleGrid(int index, int columns, int rows, int count) => new()
+        {
+            Index = index, Columns = columns, Rows = rows,
+            Icons = Enumerable.Range(0, count).Select(i => new GridIcon
+            {
+                Column = i < rows * 2 ? i / rows : columns - 1, Row = i % rows
+            }).ToList()
+        };
+        var record = new GridRecord { Grids = [SampleGrid(0, 22, 13, 31), SampleGrid(1, 12, 19, 24)] };
+        using var dialog = new RecoveryDialog(null, [new RecoveredSource("示例网格.json", record, [])]);
+        dialog.RenderOfflinePreview(path);
     }
 
     /// <summary>First (ordinal by file name) record in recovered-layouts that passes full validation, or null.</summary>
@@ -194,11 +214,10 @@ public static class HistoricalRecovery
         public override string ToString() => $"记录 {Number} · {Path.GetFileName(Source.FilePath)} · {Source.Record.Grids.Sum(g => g.Icons.Count)} 个图标";
     }
 
-    private sealed class RecoveryDialog : Form
+    private sealed class RecoveryDialog : ChromeForm
     {
-        private readonly LayoutStore store;
+        private readonly LayoutStore? store;
         private readonly IReadOnlyList<RecoveredSource> sources;
-        private readonly string? renderPath;
         private readonly List<DarkComboBox> mappings = new();
         private readonly List<Label> gridLabels = new();
         private readonly GridPreview[] previews = [new GridPreview(), new GridPreview()];
@@ -210,7 +229,7 @@ public static class HistoricalRecovery
             Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = UiTheme.Surface,
             ForeColor = UiTheme.TextMuted, Font = UiTheme.Small, ScrollBars = ScrollBars.None, TabStop = false
         };
-        private readonly DarkComboBox sourcePicker = new() { Width = 360, Margin = new Padding(0, 6, 0, 0) };
+        private readonly DarkComboBox sourcePicker = new() { Width = 360, Margin = Padding.Empty };
         private readonly VaultButton export = new("导出原始网格记录");
         private readonly VaultButton refresh = new("刷新当前屏幕");
         private readonly VaultButton generate = new("生成待确认布局");
@@ -222,38 +241,29 @@ public static class HistoricalRecovery
         [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         public RecoveryDialogResult? Outcome { get; private set; }
 
-        public RecoveryDialog(LayoutStore store, IReadOnlyList<RecoveredSource> sources, string? renderPath)
+        public RecoveryDialog(LayoutStore? store, IReadOnlyList<RecoveredSource> sources)
+            : base(resizable: true, minimize: true)
         {
             this.store = store;
             this.sources = sources;
-            this.renderPath = renderPath;
             current = sources[0];
             SuspendLayout();
-            AutoScaleDimensions = new SizeF(96F, 96F);
-            AutoScaleMode = AutoScaleMode.Dpi;
-            UiTheme.StyleForm(this);
-            Icon = AppIcon.Shared;
-            ClientSize = new Size(1000, 760);
-            MinimumSize = new Size(920, 720);
+            ClientSize = new Size(1040, 786);
+            MinimumSize = new Size(910, 648);
             StartPosition = FormStartPosition.CenterParent;
-            MinimizeBox = false;
-            MaximizeBox = false;
             BuildUi();
             ShowSource(current);
             RefreshMonitors();
-            Shown += (_, _) =>
-            {
-                if (this.renderPath is not null) BeginInvoke(RenderAndClose);
-            };
             ResumeLayout(false);
             PerformLayout();
         }
 
         private void BuildUi()
         {
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(24, 18, 24, 14), ColumnCount = 1, RowCount = 6, BackColor = UiTheme.Background, Margin = Padding.Empty };
+            var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(20, 10, 20, 14), ColumnCount = 1, RowCount = 6, BackColor = UiTheme.Background, Margin = Padding.Empty };
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 68));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 144));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 104));
@@ -264,11 +274,13 @@ public static class HistoricalRecovery
             header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            header.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+            header.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+            title.Anchor = AnchorStyles.Left;
             header.Controls.Add(title, 0, 0);
             intro.Dock = DockStyle.Fill;
             intro.Margin = new Padding(0, 4, 0, 0);
             header.Controls.Add(intro, 0, 1);
+            header.SetColumnSpan(intro, 2);
             if (sources.Count > 1)
             {
                 for (int index = 0; index < sources.Count; index++) sourcePicker.Items.Add(new SourceChoice(sources[index], index + 1));
@@ -281,15 +293,14 @@ public static class HistoricalRecovery
                         RefreshMonitors();
                     }
                 };
-                sourcePicker.Anchor = AnchorStyles.Right | AnchorStyles.Top;
+                sourcePicker.Anchor = AnchorStyles.Right;
                 header.Controls.Add(sourcePicker, 1, 0);
-                header.SetRowSpan(sourcePicker, 2);
             }
             root.Controls.Add(header, 0, 0);
 
             var connectionCard = new RoundedPanel
             {
-                Dock = DockStyle.Fill, Padding = new Padding(20, 8, 16, 8), Margin = new Padding(0, 0, 0, 12),
+                Dock = DockStyle.Fill, Padding = new Padding(18, 6, 16, 6), Margin = new Padding(0, 0, 0, 12),
                 BackColor = UiTheme.Blend(UiTheme.Card, UiTheme.Accent, 0.08F), BorderColor = UiTheme.Blend(UiTheme.Border, UiTheme.Accent, 0.35F),
                 AccentStripe = UiTheme.Accent
             };
@@ -312,18 +323,19 @@ public static class HistoricalRecovery
 
             var assignCard = new RoundedPanel { Dock = DockStyle.Fill, Padding = new Padding(18, 10, 18, 10), Margin = new Padding(0, 0, 0, 12) };
             var assignments = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 3, BackColor = assignCard.BackColor, Margin = Padding.Empty };
-            assignments.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 200));
+            assignments.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             assignments.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            assignments.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
-            assignments.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
-            assignments.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
-            var assignTitle = UiTheme.MakeLabel("接回双屏后，手动指定对应关系（不会自动猜测）", UiTheme.SmallBold, UiTheme.TextMuted);
+            assignments.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+            assignments.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            assignments.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            var assignTitle = UiTheme.MakeLabel("接回双屏后，请手动为每个网格选择对应的屏幕", UiTheme.SmallBold, UiTheme.Accent);
             assignments.Controls.Add(assignTitle, 0, 0);
             assignments.SetColumnSpan(assignTitle, 2);
             for (int index = 0; index < 2; index++)
             {
                 var label = UiTheme.MakeLabel("", UiTheme.Body, UiTheme.Text);
                 label.Anchor = AnchorStyles.Left;
+                label.Margin = new Padding(0, 0, 28, 0);
                 gridLabels.Add(label);
                 assignments.Controls.Add(label, 0, index + 1);
                 var combo = new DarkComboBox { Dock = DockStyle.Fill, Margin = new Padding(0, 4, 0, 4) };
@@ -340,11 +352,13 @@ public static class HistoricalRecovery
             UiTheme.AutoScrollBars(explanation);
             root.Controls.Add(explanationCard, 0, 4);
 
-            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, BackColor = UiTheme.Background, Margin = Padding.Empty };
+            var actions = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 6, RowCount = 1, AutoSize = true, BackColor = UiTheme.Background, Margin = Padding.Empty };
+            for (int i = 0; i < 6; i++)
+                actions.ColumnStyles.Add(i == 2 ? new ColumnStyle(SizeType.Percent, 100) : new ColumnStyle(SizeType.AutoSize));
             export.Click += (_, _) => Perform(ExportRaw);
-            refresh.Click += (_, _) => Perform(RefreshMonitors);
+            refresh.Click += (_, _) => Perform(_ => RefreshMonitors());
             generate.Click += (_, _) => Perform(GenerateCandidate);
-            collect.Click += (_, _) => Perform(() =>
+            collect.Click += (_, _) => Perform(store =>
             {
                 var result = CollectionDialog.ShowDialog(this, store, CollectionProjection.FromRecovered(current.FilePath));
                 if (result is null) return;
@@ -355,7 +369,11 @@ public static class HistoricalRecovery
             });
             close.Click += (_, _) => Close();
             close.Margin = Padding.Empty;
-            actions.Controls.AddRange([export, refresh, generate, collect, close]);
+            actions.Controls.Add(export, 0, 0);
+            actions.Controls.Add(refresh, 1, 0);
+            actions.Controls.Add(generate, 3, 0);
+            actions.Controls.Add(collect, 4, 0);
+            actions.Controls.Add(close, 5, 0);
             root.Controls.Add(actions, 0, 5);
             CancelButton = close;
         }
@@ -376,13 +394,13 @@ public static class HistoricalRecovery
                 // Purely visual: the taller grid is tinted teal. No primary/secondary claim is derived from it.
                 previews[index].SetGrid(grid.Index, grid.Columns, grid.Rows,
                     grid.Icons.Select(icon => (icon.Column, icon.Row)).ToArray(), grid.Rows == tallest && record.Grids.Count(g => g.Rows == tallest) == 1);
-                gridLabels[index].Text = $"网格 {grid.Index + 1} · {grid.Columns}×{grid.Rows} · {grid.Icons.Count} 个图标";
+                gridLabels[index].Text = $"网格 {(long)grid.Index + 1} · {grid.Columns}×{grid.Rows} · {grid.Icons.Count} 个图标";
             }
         }
 
         private void RefreshMonitors()
         {
-            monitors = NativeDesktop.GetMonitors();
+            monitors = store != null ? NativeDesktop.GetMonitors() : [new MonitorState("DEMO", 0, 0, 2560, 1440, true)];
             foreach (var combo in mappings)
             {
                 combo.BeginUpdate();
@@ -415,10 +433,12 @@ public static class HistoricalRecovery
                         ? "生成不会移动图标。仅在当前工作区的行列数完全匹配，且每块目标屏幕至少有两个不同位置、基准一致的现有图标可校准网格时，才保存待确认候选。"
                         : "请为两个网格各选一块不同的当前屏幕。映射不会自动猜测。"
                     : "当前屏幕数量不足，不生成像素布局，避免把历史双屏图标错误地挤到一块屏幕。原始网格可以单独导出备份。")
-                + $"\r\n来源：Windows 缓存第 {record.RecordIndex + 1} 条记录，偏移 {record.RecordOffset}–{record.RecordEnd}；SHA-256 {record.SourceSha256[..16]}…；文件 {Path.GetFileName(current.FilePath)}";
+                + (store is null
+                    ? "\r\n本图使用模拟网格与屏幕，未读取实际历史记录。"
+                    : $"\r\n来源：Windows 缓存第 {record.RecordIndex + 1} 条记录，偏移 {record.RecordOffset}–{record.RecordEnd}；SHA-256 {record.SourceSha256[..16]}…；文件 {Path.GetFileName(current.FilePath)}");
         }
 
-        private void GenerateCandidate()
+        private void GenerateCandidate(LayoutStore store)
         {
             if (!generate.Enabled) throw new InvalidOperationException("请先接回双屏，为两个网格各选一块不同的屏幕。");
             var record = current.Record;
@@ -490,7 +510,7 @@ public static class HistoricalRecovery
             Close();
         }
 
-        private void ExportRaw()
+        private void ExportRaw(LayoutStore store)
         {
             using var dialog = new SaveFileDialog { Filter = "历史网格记录 (*.json)|*.json", FileName = "待核验的双屏网格记录.json" };
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
@@ -503,18 +523,16 @@ public static class HistoricalRecovery
             VaultDialog.Show(this, "原始网格记录已导出。它包含图标名称与路径，请保存到自己的备份位置。", "导出完成", DialogKind.Success);
         }
 
-        private void RenderAndClose()
+        internal void RenderOfflinePreview(string path)
         {
             try
             {
-                string path = Path.GetFullPath(renderPath!);
-                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                using var bitmap = new Bitmap(Width, Height);
-                DrawToBitmap(bitmap, new Rectangle(Point.Empty, Size));
-                bitmap.Save(path, ImageFormat.Png);
+                PrepareOfflinePreview();
+                Show();
+                SavePreviewPng(path);
                 File.WriteAllText(path + ".json", JsonSerializer.Serialize(new
                 {
-                    Success = true,
+                    Success = true, CornerRadius, Rounded = Region != null, RealWindowsTouched = false,
                     Monitors = monitors.Count,
                     Records = sources.Count,
                     Grids = current.Record.Grids.Select(g => new { g.Index, g.Columns, g.Rows, Icons = g.Icons.Count }),
@@ -523,19 +541,22 @@ public static class HistoricalRecovery
                     Explanation = explanation.Text,
                     Theme = "dark",
                     DeviceDpi,
+                    UiTheme.PreviewScale, Width, Height, SyntheticDesktop = true,
                     DesktopModified = false
                 }, new JsonSerializerOptions { WriteIndented = true }));
             }
             catch (Exception exception)
             {
-                File.WriteAllText(renderPath + ".error.txt", exception.ToString());
+                Environment.ExitCode = 1;
+                try { File.WriteAllText(path + ".error.txt", exception.ToString()); } catch { /* Diagnostics only. */ }
             }
             finally { Close(); }
         }
 
-        private void Perform(Action action)
+        private void Perform(Action<LayoutStore> action)
         {
-            try { action(); }
+            if (store is null) return;
+            try { action(store); }
             catch (Exception exception)
             {
                 store.AppendActivityLog("找回的双屏记录操作未完成：" + exception);
@@ -573,54 +594,61 @@ public static class HistoricalRecovery
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            int Px(int value) => UiTheme.ScaleLogical(this, value);
             var graphics = e.Graphics;
             graphics.Clear(Parent?.BackColor ?? UiTheme.Background);
+            if (Width < Px(48) || Height < Px(48)) return;
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
             Color edge = tall ? UiTheme.Accent : UiTheme.Violet;
             var frame = new RectangleF(0.5F, 0.5F, Width - 1.5F, Height - 1.5F);
-            using (var path = UiTheme.RoundedRect(frame, LogicalToDeviceUnits(12)))
+            using (var path = UiTheme.RoundedRect(frame, Px(12)))
             {
                 using (var fill = new SolidBrush(UiTheme.Canvas)) graphics.FillPath(fill, path);
-                using var pen = new Pen(UiTheme.Blend(UiTheme.Canvas, UiTheme.Border, 0.9F));
+                using var pen = new Pen(UiTheme.Blend(UiTheme.Border, edge, 0.28F));
                 graphics.DrawPath(pen, path);
             }
-            int headerHeight = LogicalToDeviceUnits(40);
-            var header = new Rectangle(LogicalToDeviceUnits(14), LogicalToDeviceUnits(8), Width - LogicalToDeviceUnits(28), headerHeight - LogicalToDeviceUnits(8));
-            TextRenderer.DrawText(graphics, $"网格 {index + 1}", UiTheme.BodyBold, header, edge,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
-            TextRenderer.DrawText(graphics, $"{columns} 列 × {rows} 行 · {cells.Length} 个图标", UiTheme.Small, header, UiTheme.TextMuted,
-                TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+            int headerHeight = Px(46), inset = Px(14);
+            var header = new Rectangle(inset, 0, Width - 2 * inset, headerHeight);
+            string name = $"网格 {(long)index + 1}";
+            const TextFormatFlags format = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
+            int nameWidth = Math.Min(header.Width / 2, TextRenderer.MeasureText(graphics, name, UiTheme.BodyBold).Width + Px(6));
+            TextRenderer.DrawText(graphics, name, UiTheme.BodyBold, header with { Width = nameWidth }, edge, format);
+            var detail = new Rectangle(header.Left + nameWidth, header.Top, header.Width - nameWidth, header.Height);
+            TextRenderer.DrawText(graphics, $"{columns} 列 × {rows} 行 · {cells.Length} 个图标", UiTheme.Small, detail, UiTheme.TextMuted,
+                TextFormatFlags.Right | format);
 
-            float pad = LogicalToDeviceUnits(16);
-            float step = Math.Max(0.5F, Math.Min((Width - pad * 2) / columns, (Height - headerHeight - pad) / rows));
+            float pad = Px(18);
+            float step = Math.Min((Width - pad * 2) / columns, (Height - headerHeight - pad) / rows);
+            if (step <= 0) return;
             float left = (Width - step * columns) / 2F;
             float top = headerHeight + (Height - headerHeight - pad - step * rows) / 2F;
             var board = new RectangleF(left, top, step * columns, step * rows);
-            using (var boardPath = UiTheme.RoundedRect(RectangleF.Inflate(board, 3, 3), LogicalToDeviceUnits(6)))
+            using (var boardPath = UiTheme.RoundedRect(RectangleF.Inflate(board, Px(3), Px(3)), Px(6)))
             {
-                using var fill = new SolidBrush(Color.FromArgb(0x10, 0x18, 0x22));
+                using var fill = new SolidBrush(UiTheme.Blend(UiTheme.Canvas, edge, 0.05F));
                 graphics.FillPath(fill, boardPath);
-                using var glow = new Pen(Color.FromArgb(50, edge), LogicalToDeviceUnits(3));
+                using var glow = new Pen(Color.FromArgb(42, edge), Px(4));
                 graphics.DrawPath(glow, boardPath);
-                using var border = new Pen(edge, 1.3F);
+                using var border = new Pen(edge, Px(1));
                 graphics.DrawPath(border, boardPath);
             }
-            if (step >= 4)
+            if (step >= Px(4))
             {
-                using var lines = new Pen(Color.FromArgb(0x1C, 0x29, 0x38));
+                using var lines = new Pen(Color.FromArgb(36, edge));
                 for (int column = 1; column < columns; column++)
                     graphics.DrawLine(lines, left + column * step, top, left + column * step, top + rows * step);
                 for (int row = 1; row < rows; row++)
                     graphics.DrawLine(lines, left, top + row * step, left + columns * step, top + row * step);
             }
-            float size = Math.Clamp(step * 0.56F, 2.5F, 10F);
+            float size = Math.Clamp(step * 0.56F, 1F, Px(10));
+            float glowSize = Math.Min(Px(2), step * 0.14F);
             using var dot = new SolidBrush(edge);
             using var halo = new SolidBrush(Color.FromArgb(55, edge));
             foreach (var (column, row) in cells)
             {
                 float x = left + ((float)column + 0.5F) * step - size / 2F;
                 float y = top + ((float)row + 0.5F) * step - size / 2F;
-                graphics.FillRectangle(halo, x - 2, y - 2, size + 4, size + 4);
+                if (glowSize >= 1F) graphics.FillRectangle(halo, x - glowSize, y - glowSize, size + 2 * glowSize, size + 2 * glowSize);
                 graphics.FillRectangle(dot, x, y, size, size);
             }
         }

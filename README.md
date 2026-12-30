@@ -1,10 +1,12 @@
-# 桌面布局保险箱 / DesktopLayoutVault (v1.5.1)
+# 桌面布局保险箱 / DesktopLayoutVault (v1.6.0)
 
 Windows 桌面图标位置保存、恢复、外屏收纳、**异常窗口自动召回**与**窗口防漂移（保留窗口位置与大小）**一体工具。单屏、双屏及其他多屏组合可各自保存多份独立桌面图标布局与窗口位置基线，同时在显示器息屏唤醒、DP 瞬断重连、分辨率/工作区变化或远程桌面切换后，自动修复 `-32000` 隐形死锁、屏外失踪、浏览器扁条塌陷，并将发生整体偏移的窗口精准归位至原位置与原大小。无需管理员权限，支持免安装便携运行或安装到当前用户目录常驻托盘。
 
-采用原生深色赛博青舞台主题（支持 Windows 原生深色标题栏、蓝图点阵多屏预览画布与 Per-Monitor V2 高分屏缩放），内嵌 32×32 窗口图标与按系统小图标尺寸锐利解码的通知区域图标，基于 **.NET 9 Windows Forms，零第三方依赖**。
+基于 **.NET 9 Windows Forms**。v1.6.0 为主窗、对话框和托盘菜单统一使用深色赛博青主题。可拖动标题栏移动窗口，双击可缩放窗口的标题栏切换最大化与还原。最大化遵循所在显示器的任务栏位置，跨屏时按 Per-Monitor V2 重新适配。
 
-## 界面预览
+双击托盘图标可打开主窗。右键菜单显示已记忆、漂移和异常窗口数，可用 ↑ / ↓ 选择命令、Enter 执行、Esc 关闭。没有可用记录时，“撤回上次窗口归位”会自动禁用。
+
+## 旧版界面参考（v1.6.0 可用文末命令离线预览）
 
 | 桌面图标布局与蓝图预览 | 窗口防漂移与命名预设 | 异常窗口监测与召回 |
 | :---: | :---: | :---: |
@@ -19,7 +21,7 @@ Windows 桌面图标位置保存、恢复、外屏收纳、**异常窗口自动�
 
 ## 快速开始
 
-从 [GitHub Releases](https://github.com/MoAccelerator/desktop-layout-vault/releases) 下载 `DesktopLayoutVault-1.5.1-win-x64.zip` 解压后，直接运行 `DesktopLayoutVault.exe` 即可便携使用（已包含完整 .NET 运行时，免安装依赖）。
+从 [GitHub Releases](https://github.com/MoAccelerator/desktop-layout-vault/releases) 下载对应版本的 Windows x64 压缩包，解压后，直接运行 `DesktopLayoutVault.exe` 即可便携使用（已包含完整 .NET 运行时，免安装依赖）。
 
 若需固定路径安装与开机托盘自启，可在解压目录运行 `install.ps1`（将程序安装到 `%LOCALAPPDATA%\Programs\DesktopLayoutVault\DesktopLayoutVault.exe`，与数据目录分离；升级重装时脚本会自动请求正在运行的旧托盘实例平滑退出后再覆盖，并保护桌面上非本程序的同名快捷方式不被误改；也可传 `-NoAutoStart` 或 `-NoLaunch` 按需控制）。
 
@@ -55,7 +57,7 @@ Windows 桌面图标位置保存、恢复、外屏收纳、**异常窗口自动�
 
 ## 按当前屏幕应用，并收纳外屏图标
 
-当外接显示器未连接或屏幕组合变化时，选中一份多屏预设并点击 **“应用当前屏幕并收纳外屏”**（“找回的双屏记录”窗口同样提供该入口）：
+当外接显示器未连接或屏幕组合变化时，选中一份多屏预设并点击 **“适配当前屏幕并收纳外屏”**。“双屏历史记录”窗口也提供对应入口。
 
 1. 为当前已连接的屏幕指定对应关系（如将预设主屏映射到当前主屏；刚接回且尚无图标的空副屏在开启“与网格对齐”时，可自动借用同缩放屏幕的工作区网格相位或沿用原间距相位）。
 2. 将未连接的屏幕设为“未连接 · 将此屏图标收纳到文件夹”。
@@ -72,7 +74,7 @@ Windows 桌面图标位置保存、恢复、外屏收纳、**异常窗口自动�
 ## 自动备份、默认布局与多屏热插拔守护
 
 - **自动备份**：默认每 3 分钟检查桌面变化并独立保存，保留最近 30 份自动备份；“恢复前”备份保留最近 40 份。手动保存、首次保护、被设为默认的布局以及未完成收纳引用的撤销备份均受保护，不会被自动清理。
-- **默认布局**：选中手动布局或首次保护布局后点击 **“设为此屏幕组合的默认”**（自动备份与未确认的历史候选不可直接设为默认，需先核对或另存为正式布局）。
+- **默认布局**：选中手动布局或首次保护布局后点击 **“设为当前组合默认”**（自动备份与未确认的历史候选不可直接设为默认，需先核对或另存为正式布局）。
 - **热插拔自动恢复**：勾选“屏幕切换后恢复默认布局”（默认关闭）后，程序在显示器切换稳定约 8 秒后检查当前屏幕组合；即使显示器在 8 秒防抖窗口内发生 DP 休眠唤醒瞬断重连，也会比对默认布局并在需要时自动恢复；若 Explorer 尚未就绪会自动有限次延迟重试，后台恢复全程使用通知区域气泡提示而不弹出阻塞式模态弹窗。
 - **开机自启（托盘）**：手动启用后写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\DesktopLayoutVault`，仅指向固定安装路径 `%LOCALAPPDATA%\Programs\DesktopLayoutVault\DesktopLayoutVault.exe` 并带 `--startup` 参数静默驻留托盘（默认不擅自注册开机自启，完全由用户手动开关决定）。
 
@@ -97,7 +99,7 @@ Windows 桌面图标位置保存、恢复、外屏收纳、**异常窗口自动�
 - `layouts\`：独立原子写入（`WriteThrough`）的桌面图标布局 JSON 快照。
 - `collection-operations\`：外屏收纳操作备份、源预设副本与文件移动/回滚状态清单。
 - `registry-archives\`：首次运行时后台保存的 Windows 桌面注册表原始缓存与 `.reg` 导出（**请勿双击 `.reg` 导入**；程序绝不写回桌面注册表或重启资源管理器）。
-- `recovered-layouts\`：离线提取的 Windows 历史双屏网格候选 JSON 存放目录（可通过顶部 **“找回的双屏记录”** 预览、切换或导出候选，确认无误后再生成正式布局或应用并收纳外屏）。
+- `recovered-layouts\`：离线提取的 Windows 历史双屏网格候选 JSON 存放目录（可通过顶部 **“双屏历史记录”** 预览、切换或导出候选，确认无误后再生成正式布局或应用并收纳外屏）。
 - `settings.json`：自动备份/恢复开关、各屏幕拓扑默认布局映射、异常窗口恢复配置（`windowRescue`）及窗口防漂移配置（`windowPositionGuard`）。
 - `window-positions.json`：按屏幕拓扑记忆的窗口位置/大小基线与命名窗口预设，原子写入并在损坏时自动备份。
 - `window-rescue-history.json`：异常窗口召回与防漂移归位/撤回统一历史日志（环形保留最近 200 条）。
@@ -109,6 +111,8 @@ Windows 桌面图标位置保存、恢复、外屏收纳、**异常窗口自动�
 需要 **.NET 9 SDK**（Windows x64）：
 
 ```powershell
+dotnet build -c Release
+
 # 构建与打包压缩单文件发行包（自动读取 csproj 版本号，不含 PDB 与本地调试路径）
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
@@ -116,19 +120,32 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-命令行诊断与离线测试参数（均不区分大小写）：
+以下 PowerShell 示例在单独的临时数据目录中运行自测和预览，保留指定输出目录中的图片和报告。请在 `bin\Release\net9.0-windows` 目录执行。
 
 ```powershell
-.\DesktopLayoutVault.exe --self-test
-.\DesktopLayoutVault.exe --diagnose
-.\DesktopLayoutVault.exe --verify-restore
-.\DesktopLayoutVault.exe --exit-running
-.\DesktopLayoutVault.exe --render-preview C:\Temp\desktop-layout-preview.png
-.\DesktopLayoutVault.exe --render-drift-preview C:\Temp\desktop-drift-preview.png
-.\DesktopLayoutVault.exe --render-rescue-preview C:\Temp\desktop-rescue-preview.png
+$out = Join-Path $PWD 'previews'
+$original = $env:DESKTOP_LAYOUT_VAULT_HOME
+$homeDir = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ('dlv-preview-' + [guid]::NewGuid()))
+try {
+    $env:DESKTOP_LAYOUT_VAULT_HOME = $homeDir.FullName
+    dotnet .\DesktopLayoutVault.dll --self-test
+    foreach ($page in 'preview','drift-preview','rescue-preview','collection-preview','history-preview','tray-menu-preview','dialog-preview') {
+        dotnet .\DesktopLayoutVault.dll "--render-$page" (Join-Path $out "$page.png") --preview-scale 1.5
+    }
+} finally {
+    $env:DESKTOP_LAYOUT_VAULT_HOME = $original
+    Remove-Item -LiteralPath $homeDir.FullName -Recurse -Force
+}
 ```
 
-- `--self-test`：在独立临时目录执行全部 **179 项**离线回归自测（覆盖桌面布局、外屏收纳、异常窗口恢复、窗口防漂移/预设/撤回、性能稳定性与 Win32 P/Invoke 预链接校验），完成后自动清理 `%TEMP%` 临时工作目录，报告输出至 `%TEMP%\DesktopLayoutVault-self-test-result.json`（可用 `DESKTOP_LAYOUT_VAULT_TEST_REPORT` 指定路径）。
+- `--self-test` 包含 179 项原有回归测试和新增的窗体、缩放、菜单、GDI 资源及 PNG 圆角测试。报告默认保存在 `%TEMP%\DesktopLayoutVault-self-test-result.json`，可通过 `DESKTOP_LAYOUT_VAULT_TEST_REPORT` 指定其他路径。
+- 所有 `--render-*` 命令默认使用模拟数据。`--preview-scale` 支持 1 至 2.5，默认值为 1。主窗、守护页、托盘与对话框生成同名 `.json` 报告。历史网格和收纳预览保留 `.png.json` 的命名。
+- `--render-rescue-preview` 可加 `--rescue-subtab 0`、`1`、`2` 或 `3`，分别对应防漂移、异常监测、历史记录和守护设置。`--render-history-preview` 单独预览双屏历史网格。
+- `--render-collection-preview` 可用 `--collection-source <布局 ID>` 读取 `DESKTOP_LAYOUT_VAULT_HOME` 指定目录中的布局，目标桌面仍为模拟数据。
+
+以下命令面向真实桌面和运行实例，请与离线验证分开使用。
+
+- `--diagnose` 会读取当前桌面、保存快照并备份原始缓存。
 - `--verify-restore`：严格只读预检当前桌面恢复可行性，不移动桌面图标，也不修改数据目录。
 - `--exit-running`：通知正在运行的托盘实例在空闲时平滑退出（供升级脚本调用）。
 

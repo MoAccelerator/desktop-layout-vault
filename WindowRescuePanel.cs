@@ -11,9 +11,8 @@ namespace DesktopLayoutVault;
 /// </summary>
 internal sealed class WindowRescuePanel : UserControl
 {
-    private static readonly int[] DriftBaseColWidths = [86, 74, 172, 184, 184, 110];
-    private static readonly int[] WindowsBaseColWidths = [132, 104, 200, 215, 215, 280];
-    private static readonly int[] HistoryBaseColWidths = [128, 112, 185, 122, 268, 260];
+    private const int RowHeight = 54;
+    private const string BaselineHint = "锁定后暂停学习手动拖动，唤醒时按基线还原。仍可手动记录和更新位置。";
 
     private readonly WindowRescueController controller;
     private readonly Func<WindowRescueSettings, bool> saveAndApplyRescueSettings;
@@ -22,12 +21,12 @@ internal sealed class WindowRescuePanel : UserControl
     private readonly Func<IWin32Window?> dialogOwner;
 
     // Top control card
-    private readonly StatusPill guardBadge = new("守护运行中", UiTheme.Accent);
-    private readonly Label summaryLabel = UiTheme.MakeLabel("准备扫描顶层窗口…", UiTheme.Body, UiTheme.TextMuted);
+    private readonly StatusPill guardBadge = new("运行中", UiTheme.Accent);
+    private readonly Label summaryLabel = UiTheme.MakeLabel("", UiTheme.Body, UiTheme.TextMuted);
     private readonly VaultButton scanButton = new("立即扫描");
-    private readonly VaultButton captureBaselineButton = new("记录当前窗口位置");
-    private readonly VaultButton restoreAllButton = new("一键归位/召回", ButtonKind.Primary);
-    private readonly VaultButton undoRestoreButton = new("撤回上次归位", ButtonKind.Subtle);
+    private readonly VaultButton captureBaselineButton = new("记录当前窗口位置", icon: VaultCommand.Capture);
+    private readonly VaultButton restoreAllButton = new("一键归位与召回", ButtonKind.Primary, VaultCommand.Restore);
+    private readonly VaultButton undoRestoreButton = new("撤回上次归位", ButtonKind.Subtle, VaultCommand.Undo);
 
     private readonly HotkeyRecorder hotkeyRecorder = new();
     private readonly VaultButton applyHotkeyButton = new("应用快捷键");
@@ -37,39 +36,39 @@ internal sealed class WindowRescuePanel : UserControl
     private readonly DarkTabs tabs = new() { Dock = DockStyle.Fill };
 
     // Tab 0: Window drift guard & presets
-    private readonly ToggleSwitch onlyDriftedToggle = new("仅显示已漂移") { Checked = false, Margin = new Padding(0, 2, 14, 2) };
-    private readonly ToggleSwitch lockBaselineToggle = new("锁定基线（暂停自动学习拖动，唤醒时还原手动改动）") { Margin = new Padding(0, 2, 14, 2) };
-    private readonly Label driftTopologyHint = UiTheme.MakeLabel("", UiTheme.Small, UiTheme.TextDim);
-    private readonly ListView driftList;
+    private readonly ToggleSwitch onlyDriftedToggle = new("仅显示已漂移");
+    private readonly ToggleSwitch lockBaselineToggle = new("锁定基线");
+    private readonly Label driftTopologyHint = UiTheme.MakeLabel("", UiTheme.Small, UiTheme.TextMuted);
+    private readonly RescueListView driftList;
     private readonly VaultButton restoreSelectedDriftButton = new("归位选中窗口", ButtonKind.Primary);
     private readonly VaultButton updateSelectedBaselineButton = new("更新选中基线");
     private readonly VaultButton ignoreDriftProcessButton = new("忽略此进程");
 
-    private readonly Label presetCountLabel = UiTheme.MakeLabel("", UiTheme.Small, UiTheme.TextDim);
+    private readonly Label presetCountLabel = UiTheme.MakeLabel("", UiTheme.SmallBold, UiTheme.Accent);
     private readonly ListBox presetsList = CreateDarkListBox();
-    private readonly VaultButton savePresetButton = new("保存当前为预设");
-    private readonly VaultButton restorePresetButton = new("恢复选中预设", ButtonKind.Primary);
+    private readonly VaultButton savePresetButton = new("保存为预设");
+    private readonly VaultButton restorePresetButton = new("恢复预设", ButtonKind.Primary);
     private readonly VaultButton renamePresetButton = new("重命名");
     private readonly VaultButton deletePresetButton = new("删除", ButtonKind.Danger);
 
     // Tab 1: Anomaly monitoring (v1.4.0 preserved)
-    private readonly ToggleSwitch onlyAnomaliesToggle = new("仅显示异常窗口") { Checked = true, Margin = new Padding(0, 2, 16, 2) };
-    private readonly Label windowCountHint = UiTheme.MakeLabel("", UiTheme.Small, UiTheme.TextDim);
-    private readonly ListView windowsList;
+    private readonly ToggleSwitch onlyAnomaliesToggle = new("仅显示异常窗口") { Checked = true };
+    private readonly Label windowCountHint = UiTheme.MakeLabel("", UiTheme.Small, UiTheme.TextMuted);
+    private readonly RescueListView windowsList;
     private readonly VaultButton rescueSelectedButton = new("召回选中窗口", ButtonKind.Primary);
     private readonly VaultButton ignoreProcessButton = new("忽略此进程");
     private readonly VaultButton ignoreClassButton = new("忽略此类名");
 
     // Tab 2: Unified recovery history
-    private readonly ListView historyList;
+    private readonly RescueListView historyList;
     private readonly VaultButton clearHistoryButton = new("清空日志", ButtonKind.Danger);
 
     // Tab 3: Settings & whitelists (Layer 2 + Layer 1 toggles + threshold)
-    private readonly ToggleSwitch posEnabledToggle = new("启用窗口防漂移与位置/大小记忆");
-    private readonly ToggleSwitch posAutoWakeToggle = new("唤醒 / 切屏 / 远程后自动归位漂移窗口");
-    private readonly ToggleSwitch posLockBaselineToggle = new("锁定基线（暂停自动学习拖动，唤醒时还原；手动记录/更新仍生效）");
-    private readonly ToggleSwitch posSyncSizeToggle = new("同步恢复窗口尺寸与最大化状态");
-    private readonly ToggleSwitch posMinNormalToggle = new("最小化窗口仅修复还原位置（不强行弹出）");
+    private readonly ToggleSwitch posEnabledToggle = new("启用窗口防漂移");
+    private readonly ToggleSwitch posAutoWakeToggle = new("唤醒或切屏后自动归位");
+    private readonly ToggleSwitch posLockBaselineToggle = new("锁定基线");
+    private readonly ToggleSwitch posSyncSizeToggle = new("恢复尺寸与最大化状态");
+    private readonly ToggleSwitch posMinNormalToggle = new("静默修复最小化窗口");
     private readonly TextBox thresholdInput = new()
     {
         Text = "8", MaxLength = 4, BorderStyle = BorderStyle.None, BackColor = UiTheme.Surface,
@@ -79,26 +78,26 @@ internal sealed class WindowRescuePanel : UserControl
     private readonly VaultButton applyThresholdButton = new("应用");
 
     private readonly ToggleSwitch enabledToggle = new("启用异常窗口守护");
-    private readonly ToggleSwitch autoWakeToggle = new("屏幕切换 / 唤醒 / 远程会话后自动巡检（1.5s / 4s / 7.5s）");
-    private readonly ToggleSwitch activateToggle = new("窗口激活或取消最小化时零延迟拦截");
-    private readonly ToggleSwitch flatBarToggle = new("修复浏览器异常扁条塌陷（Chrome / Edge 等）");
-    private readonly ToggleSwitch gameSilentToggle = new("全屏 / 无边框游戏前台静默保护");
-    private readonly ToggleSwitch excludeOwnedToggle = new("排除附属弹窗（Owned Windows）");
-    private readonly ToggleSwitch notificationsToggle = new("自动召回/归位后显示托盘气泡通知");
+    private readonly ToggleSwitch autoWakeToggle = new("唤醒或切屏后自动巡检");
+    private readonly ToggleSwitch activateToggle = new("激活或还原窗口时检查");
+    private readonly ToggleSwitch flatBarToggle = new("修复浏览器扁条");
+    private readonly ToggleSwitch gameSilentToggle = new("全屏游戏时静默");
+    private readonly ToggleSwitch excludeOwnedToggle = new("排除附属弹窗");
+    private readonly ToggleSwitch notificationsToggle = new("自动恢复后显示通知");
 
-    private readonly Label processCountLabel = UiTheme.MakeLabel("", UiTheme.Small, UiTheme.TextDim);
+    private readonly Label processCountLabel = UiTheme.MakeLabel("", UiTheme.SmallBold, UiTheme.Accent);
     private readonly ListBox ignoredProcessesList = CreateDarkListBox();
     private readonly VaultButton addProcessButton = new("添加");
-    private readonly VaultButton removeProcessButton = new("移除选中");
+    private readonly VaultButton removeProcessButton = new("移除");
     private readonly VaultButton resetProcessButton = new("恢复默认", ButtonKind.Subtle);
 
-    private readonly Label classCountLabel = UiTheme.MakeLabel("", UiTheme.Small, UiTheme.TextDim);
+    private readonly Label classCountLabel = UiTheme.MakeLabel("", UiTheme.SmallBold, UiTheme.Accent);
     private readonly ListBox ignoredClassesList = CreateDarkListBox();
     private readonly VaultButton addClassButton = new("添加");
-    private readonly VaultButton removeClassButton = new("移除选中");
+    private readonly VaultButton removeClassButton = new("移除");
     private readonly VaultButton resetClassButton = new("恢复默认", ButtonKind.Subtle);
 
-    private readonly ImageList rowHeightList = new() { ImageSize = new Size(1, 28) };
+    private readonly ImageList rowHeightList = new() { ImageSize = new Size(1, RowHeight) };
     private readonly ToolTip panelTips = new() { AutoPopDelay = 12000, InitialDelay = 350 };
     private readonly bool[] dirtySubTabs = [true, true, true, true];
     private bool suppressEvents;
@@ -127,14 +126,13 @@ internal sealed class WindowRescuePanel : UserControl
         Dock = DockStyle.Fill;
         Margin = Padding.Empty;
 
-        driftList = CreateRescueListView(
+        driftList = new RescueListView(
             ListMode.Drift,
-            ("状态", DriftBaseColWidths[0]),
-            ("进程", DriftBaseColWidths[1]),
-            ("窗口标题", DriftBaseColWidths[2]),
-            ("当前位置与大小", DriftBaseColWidths[3]),
-            ("已记录位置与大小", DriftBaseColWidths[4]),
-            ("偏移 Δ", DriftBaseColWidths[5]));
+            ("状态", 14),
+            ("进程与窗口标题", 34),
+            ("当前位置与尺寸", 18),
+            ("基线位置与尺寸", 18),
+            ("偏移量 (px)", 16));
         driftList.SmallImageList = rowHeightList;
         driftList.SelectedIndexChanged += (_, _) =>
         {
@@ -147,14 +145,13 @@ internal sealed class WindowRescuePanel : UserControl
             }
         };
 
-        windowsList = CreateRescueListView(
+        windowsList = new RescueListView(
             ListMode.Anomaly,
-            ("状态", WindowsBaseColWidths[0]),
-            ("进程", WindowsBaseColWidths[1]),
-            ("窗口标题", WindowsBaseColWidths[2]),
-            ("当前矩形", WindowsBaseColWidths[3]),
-            ("Normal 位置", WindowsBaseColWidths[4]),
-            ("判定原因", WindowsBaseColWidths[5]));
+            ("状态", 14),
+            ("进程与窗口标题", 25),
+            ("当前位置与尺寸", 15),
+            ("还原位置与尺寸", 15),
+            ("判定原因", 31));
         windowsList.SmallImageList = rowHeightList;
         windowsList.SelectedIndexChanged += (_, _) =>
         {
@@ -167,26 +164,29 @@ internal sealed class WindowRescuePanel : UserControl
             }
         };
 
-        historyList = CreateRescueListView(
+        historyList = new RescueListView(
             ListMode.History,
-            ("时间", HistoryBaseColWidths[0]),
-            ("触发源", HistoryBaseColWidths[1]),
-            ("窗口", HistoryBaseColWidths[2]),
-            ("异常类型", HistoryBaseColWidths[3]),
-            ("修复前 → 后坐标", HistoryBaseColWidths[4]),
-            ("结果与详情", HistoryBaseColWidths[5]));
+            ("时间", 9),
+            ("触发方式", 15),
+            ("进程与窗口标题", 17),
+            ("异常类型", 14),
+            ("恢复前后的位置与尺寸", 21),
+            ("结果与详情", 24));
         historyList.SmallImageList = rowHeightList;
         historyList.SelectedIndexChanged += (_, _) =>
         {
             if (populatingLists) return;
             if (historyList.SelectedItems.Count > 0 && historyList.SelectedItems[0].Tag is WindowRescueRecord rec)
             {
-                string full = $"{rec.Timestamp.LocalDateTime:MM-dd HH:mm:ss} | {rec.ProcessName}（{WindowRescueEvaluator.AnomalyDisplayName(rec.Anomaly)}）| {WindowRescueEvaluator.OutcomeDisplayName(rec.Outcome)}：{rec.Details}";
+                string full = $"{rec.Timestamp.LocalDateTime:MM-dd HH:mm:ss} | {rec.ProcessName}（{WindowRescueEvaluator.AnomalyDisplayName(rec.Anomaly)}）| {OutcomeText(rec)}：{rec.Details}";
                 setStatus(full);
             }
         };
 
         BuildLayout();
+        ShowFullItemNames(presetsList);
+        ShowFullItemNames(ignoredProcessesList);
+        ShowFullItemNames(ignoredClassesList);
         WireEvents();
         RefreshFromController();
 
@@ -217,27 +217,16 @@ internal sealed class WindowRescuePanel : UserControl
     private void ApplyDpiMetrics()
     {
         if (IsDisposed) return;
-        int rowHeight = Math.Max(22, UiTheme.ScaleLogical(this, 28));
+        int rowHeight = UiTheme.ScaleLogical(this, RowHeight);
         if (rowHeightList.ImageSize.Height != rowHeight)
             rowHeightList.ImageSize = new Size(1, rowHeight);
 
-        int itemHeight = Math.Max(20, UiTheme.ScaleLogical(this, 26));
-        ignoredProcessesList.ItemHeight = itemHeight;
-        ignoredClassesList.ItemHeight = itemHeight;
-        presetsList.ItemHeight = Math.Max(28, UiTheme.ScaleLogical(this, 44));
-        hotkeyRecorder.Size = new Size(UiTheme.ScaleLogical(this, 212), UiTheme.ScaleLogical(this, 34));
-        if (thresholdBox is not null)
-            thresholdBox.Size = new Size(UiTheme.ScaleLogical(this, 64), UiTheme.ScaleLogical(this, 30));
-
-        for (int i = 0; i < DriftBaseColWidths.Length - 1 && i < driftList.Columns.Count; i++)
-            driftList.Columns[i].Width = UiTheme.ScaleLogical(this, DriftBaseColWidths[i]);
-        for (int i = 0; i < WindowsBaseColWidths.Length - 1 && i < windowsList.Columns.Count; i++)
-            windowsList.Columns[i].Width = UiTheme.ScaleLogical(this, WindowsBaseColWidths[i]);
-        for (int i = 0; i < HistoryBaseColWidths.Length - 1 && i < historyList.Columns.Count; i++)
-            historyList.Columns[i].Width = UiTheme.ScaleLogical(this, HistoryBaseColWidths[i]);
-        UiTheme.FitLastColumn(driftList);
-        UiTheme.FitLastColumn(windowsList);
-        UiTheme.FitLastColumn(historyList);
+        FitWhitelistRows(ignoredProcessesList);
+        FitWhitelistRows(ignoredClassesList);
+        presetsList.ItemHeight = UiTheme.ScaleLogical(this, RowHeight);
+        driftList.FitColumns();
+        windowsList.FitColumns();
+        historyList.FitColumns();
     }
 
     public void RefreshFromController()
@@ -254,26 +243,27 @@ internal sealed class WindowRescuePanel : UserControl
 
         if (!anyEnabled)
         {
-            guardBadge.Set("守护已暂停", UiTheme.TextMuted);
+            guardBadge.Set("已暂停", UiTheme.TextMuted);
         }
         else if (controller.IsGameModeActive)
         {
             guardBadge.Set("游戏静默保护中", UiTheme.Violet);
         }
-        else if (anomalies > 0 || drifted > 0)
+        else if (controller.PositionGuard.IsDisplayOffOrLocked)
         {
-            guardBadge.Set($"已记忆 {tracked} 窗 · 漂移 {drifted} · 异常 {anomalies}", UiTheme.Amber);
+            guardBadge.Set("息屏或锁屏中", UiTheme.Sky);
         }
         else
         {
-            guardBadge.Set($"守护运行中 · 已记忆 {tracked} 窗", UiTheme.Accent);
+            guardBadge.Set(guard.Enabled && rescue.Enabled ? "运行中" :
+                guard.Enabled ? "仅防漂移" : "仅异常守护", UiTheme.Accent);
         }
 
-        string summaryText = controller.PositionGuard.IsDisplayOffOrLocked
-            ? "息屏/锁屏防污染冻结中"
-            : anomalies > 0 || drifted > 0
-                ? "可一键归位并召回，支持单步撤回"
-                : "窗口位置与可见状态正常";
+        string summaryText = controller.PositionGuard.IsDisplayOffOrLocked && anyEnabled
+            ? "已暂停学习窗口位置"
+            : $"已记忆 {tracked} 个窗口    ·    漂移 {drifted}    ·    异常 {anomalies}";
+        summaryLabel.ForeColor = (anomalies > 0 || drifted > 0) && !controller.PositionGuard.IsDisplayOffOrLocked
+            ? UiTheme.Amber : UiTheme.TextMuted;
         if (!StringComparer.Ordinal.Equals(summaryLabel.Text, summaryText))
             summaryLabel.Text = summaryText;
 
@@ -308,7 +298,7 @@ internal sealed class WindowRescuePanel : UserControl
         // 4 tab titles with live counts (DarkTabs.SetTitle is a no-op when unchanged)
         tabs.SetTitle(0, drifted > 0 ? $"窗口防漂移与预设 ({drifted})" : "窗口防漂移与预设");
         tabs.SetTitle(1, anomalies > 0 ? $"异常窗口监测 ({anomalies})" : "异常窗口监测");
-        tabs.SetTitle(2, controller.History.Count > 0 ? $"历史恢复日志 ({controller.History.Count})" : "历史恢复日志");
+        tabs.SetTitle(2, controller.History.Count > 0 ? $"历史记录 ({controller.History.Count})" : "历史记录");
 
         // Lazy sub-tab refresh: mark all sub-tabs dirty and rebuild ONLY the active sub-tab immediately.
         for (int i = 0; i < dirtySubTabs.Length; i++) dirtySubTabs[i] = true;
@@ -351,14 +341,27 @@ internal sealed class WindowRescuePanel : UserControl
 
     private void ApplyHotkeyBadge(HotkeyState hk)
     {
-        Color hkColor = hk.Status switch
+        if (hotkeyRecorder.HasUnappliedDraft)
         {
-            HotkeyStatus.Registered => UiTheme.Accent,
-            HotkeyStatus.Conflict => UiTheme.Amber,
-            HotkeyStatus.Invalid or HotkeyStatus.Error => UiTheme.Danger,
-            _ => UiTheme.TextMuted
+            SetHotkeyBadge(string.IsNullOrEmpty(hotkeyRecorder.DraftHotkey) ? "待应用 · 移除快捷键" : "待应用",
+                UiTheme.Sky, "点击“应用快捷键”使更改生效。");
+            return;
+        }
+        var (caption, color) = hk.Status switch
+        {
+            HotkeyStatus.Registered => ("已启用", UiTheme.Accent),
+            HotkeyStatus.Conflict => ("已被其他程序占用", UiTheme.Amber),
+            HotkeyStatus.Invalid => ("快捷键无效", UiTheme.Danger),
+            HotkeyStatus.Error => ("注册失败", UiTheme.Danger),
+            _ => (hk.Message, UiTheme.TextMuted)
         };
-        hotkeyBadge.Set(hk.Message, hkColor);
+        SetHotkeyBadge(caption, color, hk.Message);
+    }
+
+    private void SetHotkeyBadge(string caption, Color color, string detail)
+    {
+        hotkeyBadge.Set(caption, color);
+        if (panelTips.GetToolTip(hotkeyBadge) != detail) panelTips.SetToolTip(hotkeyBadge, detail);
     }
 
     private void UpdateHotkeyButtons(string savedHotkey, HotkeyState hk)
@@ -369,19 +372,70 @@ internal sealed class WindowRescuePanel : UserControl
             || hk.Status is HotkeyStatus.Conflict or HotkeyStatus.Error;
     }
 
+    // A single flexible row keeps the list viewport independent of header and button heights.
+    private static TableLayoutPanel Stack(Color color, int rows, int stretchRow)
+    {
+        var grid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = rows, Margin = Padding.Empty,
+            BackColor = color, AutoSize = stretchRow < 0
+        };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        for (int row = 0; row < rows; row++)
+            grid.RowStyles.Add(row == stretchRow ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.AutoSize));
+        return grid;
+    }
+
+    private static FlowLayoutPanel Inline(Color color, params Control[] controls)
+    {
+        var row = new FlowLayoutPanel
+        {
+            AutoSize = true, WrapContents = false, Anchor = AnchorStyles.Left,
+            BackColor = color, Margin = Padding.Empty
+        };
+        foreach (var control in controls)
+        {
+            control.Anchor = AnchorStyles.Left;
+            control.Margin = row.Controls.Count == 0 ? Padding.Empty : new Padding(8, 0, 0, 0);
+            row.Controls.Add(control);
+        }
+        return row;
+    }
+
+    private static Control Bar(Color color, Control left, Control right, Padding margin)
+    {
+        var bar = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 1,
+            BackColor = color, Margin = margin
+        };
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        left.Anchor = AnchorStyles.Left;
+        left.Margin = Padding.Empty;
+        right.Anchor = AnchorStyles.Right;
+        right.Margin = new Padding(10, 0, 0, 0);
+        bar.Controls.Add(left, 0, 0);
+        bar.Controls.Add(right, 1, 0);
+        return bar;
+    }
+
     private void BuildLayout()
     {
-        var root = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
-            BackColor = UiTheme.Background, Margin = Padding.Empty, Padding = Padding.Empty
-        };
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-
+        var root = Stack(UiTheme.Background, 2, 1);
         root.Controls.Add(BuildControlCard(), 0, 0);
-        root.Controls.Add(BuildTabsCard(), 0, 1);
+
+        var card = new RoundedPanel
+        {
+            Dock = DockStyle.Fill, Margin = new Padding(0, 12, 0, 0), Padding = new Padding(16, 10, 16, 14)
+        };
+        tabs.AddPage("窗口防漂移与预设", BuildDriftTab());
+        tabs.AddPage("异常窗口监测", BuildWindowsTab());
+        tabs.AddPage("历史记录", BuildHistoryTab());
+        tabs.AddPage("守护设置与白名单", BuildSettingsTab());
+        card.Controls.Add(tabs);
+        root.Controls.Add(card, 0, 1);
         Controls.Add(root);
     }
 
@@ -389,108 +443,37 @@ internal sealed class WindowRescuePanel : UserControl
     {
         var card = new RoundedPanel
         {
-            Dock = DockStyle.Fill, AutoSize = true, Margin = new Padding(0, 10, 0, 0), Padding = new Padding(16, 10, 16, 10)
+            Dock = DockStyle.Fill, AutoSize = true, Margin = new Padding(0, 10, 0, 0),
+            Padding = new Padding(18, 12, 16, 12)
         };
+        var rows = Stack(card.BackColor, 2, -1);
+        var statusLabel = UiTheme.MakeLabel("守护状态", UiTheme.BodyBold, UiTheme.Text);
+        var shortcutLabel = UiTheme.MakeLabel("全局快捷键", UiTheme.BodyBold, UiTheme.Text);
+        statusLabel.MinimumSize = shortcutLabel.MinimumSize = new Size(74, 0);
+        var status = Inline(card.BackColor, statusLabel, guardBadge, summaryLabel);
+        summaryLabel.Margin = new Padding(14, 0, 0, 0);
+        var actions = Inline(card.BackColor, scanButton, captureBaselineButton, undoRestoreButton, restoreAllButton);
+        rows.Controls.Add(Bar(card.BackColor, status, actions, new Padding(0, 0, 0, 10)), 0, 0);
 
-        var grid = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 2,
-            BackColor = card.BackColor, Margin = Padding.Empty
-        };
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
-        // Row 0: Guard status pill + summary | 4 action buttons
-        var statusFlow = new FlowLayoutPanel
-        {
-            AutoSize = true, WrapContents = false, Dock = DockStyle.Fill,
-            BackColor = card.BackColor, Margin = new Padding(0, 2, 0, 8)
-        };
-        guardBadge.Margin = new Padding(0, 3, 10, 0);
-        summaryLabel.Margin = new Padding(0, 6, 0, 0);
-        statusFlow.Controls.AddRange([guardBadge, summaryLabel]);
-        grid.Controls.Add(statusFlow, 0, 0);
-
-        var topActions = new FlowLayoutPanel
-        {
-            AutoSize = true, WrapContents = false, Anchor = AnchorStyles.Right,
-            BackColor = card.BackColor, Margin = new Padding(8, 0, 0, 8)
-        };
-        foreach (var btn in new[] { scanButton, captureBaselineButton, restoreAllButton, undoRestoreButton })
-        {
-            btn.MinimumSize = new Size(68, 32);
-            btn.Padding = new Padding(10, 4, 10, 4);
-            btn.Margin = new Padding(0, 0, 6, 0);
-        }
-        undoRestoreButton.Margin = Padding.Empty;
-        topActions.Controls.AddRange([scanButton, captureBaselineButton, restoreAllButton, undoRestoreButton]);
-        grid.Controls.Add(topActions, 1, 0);
-
-        // Row 1: Global hotkey recorder (preserved unchanged)
-        var hotkeyFlow = new FlowLayoutPanel
-        {
-            AutoSize = true, WrapContents = false, Dock = DockStyle.Fill,
-            BackColor = card.BackColor, Margin = new Padding(0, 2, 0, 0)
-        };
-        var hkLabel = UiTheme.MakeLabel("全局快捷键", UiTheme.BodyBold, UiTheme.TextMuted);
-        hkLabel.Margin = new Padding(0, 8, 10, 0);
-        hotkeyRecorder.Size = new Size(212, 34);
-        hotkeyRecorder.Margin = new Padding(0, 0, 10, 0);
-        panelTips.SetToolTip(hotkeyRecorder, "点击后按下组合键录制（字母/数字需至少两个修饰键，例如 Ctrl+Alt+R）；Esc 取消，Backspace 清空。");
-        applyHotkeyButton.Margin = new Padding(0, 0, 8, 0);
-        removeHotkeyButton.Margin = new Padding(0, 0, 12, 0);
-        hotkeyBadge.Margin = new Padding(0, 5, 0, 0);
-        hotkeyFlow.Controls.AddRange([hkLabel, hotkeyRecorder, applyHotkeyButton, removeHotkeyButton, hotkeyBadge]);
-        grid.Controls.Add(hotkeyFlow, 0, 1);
-        grid.SetColumnSpan(hotkeyFlow, 2);
-
-        card.Controls.Add(grid);
-        return card;
-    }
-
-    private Control BuildTabsCard()
-    {
-        var card = new RoundedPanel
-        {
-            Dock = DockStyle.Fill, Margin = new Padding(0, 10, 0, 0), Padding = new Padding(14, 10, 14, 10)
-        };
-        tabs.AddPage("窗口防漂移与预设", BuildDriftTab());
-        tabs.AddPage("异常窗口监测", BuildWindowsTab());
-        tabs.AddPage("历史恢复日志", BuildHistoryTab());
-        tabs.AddPage("守护设置与忽略名单", BuildSettingsTab());
-        card.Controls.Add(tabs);
+        hotkeyRecorder.Size = new Size(236, 34);
+        hotkeyRecorder.AccessibleName = "录制全局快捷键";
+        panelTips.SetToolTip(hotkeyRecorder, "点击并按下组合键。字母或数字需至少两个修饰键，如 Ctrl+Alt+R。按 Esc 取消，Backspace 清空。");
+        panelTips.SetToolTip(restoreAllButton, "同时归位漂移窗口并召回异常窗口。全局快捷键执行相同操作。");
+        var hotkeyRow = Inline(card.BackColor, shortcutLabel, hotkeyRecorder, applyHotkeyButton, removeHotkeyButton, hotkeyBadge);
+        hotkeyBadge.Margin = new Padding(14, 0, 0, 0);
+        rows.Controls.Add(hotkeyRow, 0, 1);
+        card.Controls.Add(rows);
         return card;
     }
 
     private Control BuildDriftTab()
     {
-        var page = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
-            BackColor = UiTheme.Card, Margin = Padding.Empty
-        };
-        page.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var page = Stack(UiTheme.Card, 2, 1);
+        var filters = Inline(UiTheme.Card, onlyDriftedToggle, lockBaselineToggle);
+        lockBaselineToggle.Margin = new Padding(24, 0, 0, 0);
+        panelTips.SetToolTip(lockBaselineToggle, BaselineHint);
+        page.Controls.Add(Bar(UiTheme.Card, filters, driftTopologyHint, new Padding(0, 2, 0, 10)), 0, 0);
 
-        // Top filter & topology hint row
-        var topBar = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 1,
-            BackColor = UiTheme.Card, Margin = new Padding(0, 0, 0, 6)
-        };
-        topBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        topBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        var toggles = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = UiTheme.Card, Margin = Padding.Empty };
-        toggles.Controls.AddRange([onlyDriftedToggle, lockBaselineToggle]);
-        topBar.Controls.Add(toggles, 0, 0);
-        driftTopologyHint.Anchor = AnchorStyles.Right | AnchorStyles.Top;
-        driftTopologyHint.Margin = new Padding(8, 7, 2, 0);
-        topBar.Controls.Add(driftTopologyHint, 1, 0);
-        page.Controls.Add(topBar, 0, 0);
-
-        // Main split: 71% Left drift comparison table + 29% Right named presets card
         var split = new TableLayoutPanel
         {
             Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
@@ -500,179 +483,81 @@ internal sealed class WindowRescuePanel : UserControl
         split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 26));
         split.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        // Left: Drift list + bottom action row
-        var leftGrid = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
-            BackColor = UiTheme.Card, Margin = new Padding(0, 0, 12, 0)
-        };
-        leftGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        leftGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
-        var listFrame = new RoundedPanel
-        {
-            Dock = DockStyle.Fill, BackColor = UiTheme.Card, BorderColor = UiTheme.Border,
-            Radius = 8, Padding = new Padding(1), Margin = Padding.Empty
-        };
-        listFrame.Controls.Add(driftList);
-        leftGrid.Controls.Add(listFrame, 0, 0);
-
-        var leftActions = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = UiTheme.Card, Margin = new Padding(0, 8, 0, 0) };
-        ignoreDriftProcessButton.Margin = Padding.Empty;
-        leftActions.Controls.AddRange([restoreSelectedDriftButton, updateSelectedBaselineButton, ignoreDriftProcessButton]);
-        leftGrid.Controls.Add(leftActions, 0, 1);
-        split.Controls.Add(leftGrid, 0, 0);
-
-        // Right: Named presets card
-        var presetCard = new RoundedPanel
-        {
-            Dock = DockStyle.Fill, BackColor = UiTheme.Blend(UiTheme.Card, UiTheme.Canvas, 0.45F),
-            Padding = new Padding(12, 10, 12, 10), Margin = Padding.Empty, Radius = 10
-        };
-        var presetGrid = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3,
-            BackColor = presetCard.BackColor, Margin = Padding.Empty
-        };
-        presetGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        presetGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        presetGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
-        var presetHead = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = presetCard.BackColor, Margin = new Padding(0, 0, 0, 6) };
-        presetHead.Controls.Add(UiTheme.MakeLabel("命名预设", UiTheme.Subheading, UiTheme.Text));
-        presetCountLabel.Margin = new Padding(8, 3, 0, 0);
-        presetHead.Controls.Add(presetCountLabel);
-        presetGrid.Controls.Add(presetHead, 0, 0);
-
-        presetsList.DrawMode = DrawMode.OwnerDrawFixed;
-        presetsList.ItemHeight = 42;
-        presetsList.DrawItem += DrawPresetItem;
-        presetsList.SelectedIndexChanged += (_, _) => UpdatePresetActionButtons();
-        var presetFrame = new RoundedPanel
-        {
-            Dock = DockStyle.Fill, BackColor = UiTheme.Card, BorderColor = UiTheme.Border,
-            Radius = 8, Padding = new Padding(4), Margin = Padding.Empty
-        };
-        presetFrame.Controls.Add(presetsList);
-        presetGrid.Controls.Add(presetFrame, 0, 1);
-
-        // Neat 2x2 equal-width button grid for presets
-        var presetButtons = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 2,
-            BackColor = presetCard.BackColor, Margin = new Padding(0, 8, 0, 0), Padding = Padding.Empty
-        };
-        presetButtons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        presetButtons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        presetButtons.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        presetButtons.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        foreach (var btn in new[] { savePresetButton, restorePresetButton, renamePresetButton, deletePresetButton })
-        {
-            btn.AutoSize = false;
-            btn.Dock = DockStyle.Fill;
-            btn.MinimumSize = new Size(0, 30);
-            btn.Height = UiTheme.ScaleLogical(this, 32);
-            btn.Padding = new Padding(6, 4, 6, 4);
-        }
-        savePresetButton.Margin = new Padding(0, 0, 4, 6);
-        restorePresetButton.Margin = new Padding(4, 0, 0, 6);
-        renamePresetButton.Margin = new Padding(0, 0, 4, 0);
-        deletePresetButton.Margin = new Padding(4, 0, 0, 0);
-        presetButtons.Controls.Add(savePresetButton, 0, 0);
-        presetButtons.Controls.Add(restorePresetButton, 1, 0);
-        presetButtons.Controls.Add(renamePresetButton, 0, 1);
-        presetButtons.Controls.Add(deletePresetButton, 1, 1);
-        presetGrid.Controls.Add(presetButtons, 0, 2);
-
-        presetCard.Controls.Add(presetGrid);
-        split.Controls.Add(presetCard, 1, 0);
-
+        var left = Stack(UiTheme.Card, 2, 0);
+        left.Margin = new Padding(0, 0, 14, 0);
+        left.Controls.Add(new ListFrame(driftList, "暂无可记录的窗口"), 0, 0);
+        var actions = Inline(UiTheme.Card, restoreSelectedDriftButton, updateSelectedBaselineButton, ignoreDriftProcessButton);
+        actions.Margin = new Padding(0, 10, 0, 0);
+        left.Controls.Add(actions, 0, 1);
+        split.Controls.Add(left, 0, 0);
+        split.Controls.Add(BuildPresetCard(), 1, 0);
         page.Controls.Add(split, 0, 1);
         return page;
     }
 
+    private static RoundedPanel SectionCard(bool last) => new()
+    {
+        Dock = DockStyle.Fill, BackColor = UiTheme.Blend(UiTheme.Card, UiTheme.Canvas, 0.45F),
+        Padding = new Padding(12), Margin = last ? Padding.Empty : new Padding(0, 0, 10, 0), Radius = 10
+    };
+
+    private static TableLayoutPanel ButtonGrid(Color color, int columns, params VaultButton[] buttons)
+    {
+        int rows = buttons.Length / columns;
+        var grid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, AutoSize = true, ColumnCount = columns, RowCount = rows,
+            BackColor = color, Margin = new Padding(0, 10, 0, 0)
+        };
+        for (int col = 0; col < columns; col++)
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, columns == 3 && col == 2 ? 1.4F : 1F));
+        for (int row = 0; row < rows; row++) grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        for (int i = 0; i < buttons.Length; i++)
+        {
+            var button = buttons[i];
+            int col = i % columns, row = i / columns;
+            button.Dock = DockStyle.Fill;
+            button.MinimumSize = new Size(0, 32);
+            button.Padding = new Padding(4, 4, 4, 4);
+            button.Margin = new Padding(col == 0 ? 0 : 4, row == 0 ? 0 : 8, col == columns - 1 ? 0 : 4, 0);
+            grid.Controls.Add(button, col, row);
+        }
+        return grid;
+    }
+
+    private Control BuildPresetCard()
+    {
+        var card = SectionCard(last: true);
+        var grid = Stack(card.BackColor, 3, 1);
+        grid.Controls.Add(Bar(card.BackColor, UiTheme.MakeLabel("命名预设", UiTheme.Subheading, UiTheme.Text),
+            presetCountLabel, new Padding(0, 0, 0, 10)), 0, 0);
+        presetsList.ItemHeight = RowHeight;
+        presetsList.DrawItem += DrawPresetItem;
+        presetsList.SelectedIndexChanged += (_, _) => UpdatePresetActionButtons();
+        grid.Controls.Add(new ListFrame(presetsList, "暂无预设\n可将当前窗口布局保存为预设"), 0, 1);
+        grid.Controls.Add(ButtonGrid(card.BackColor, 2,
+            savePresetButton, restorePresetButton, renamePresetButton, deletePresetButton), 0, 2);
+        card.Controls.Add(grid);
+        return card;
+    }
+
     private Control BuildWindowsTab()
     {
-        var page = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3,
-            BackColor = UiTheme.Card, Margin = Padding.Empty
-        };
-        page.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        page.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
-        var filterBar = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 1,
-            BackColor = UiTheme.Card, Margin = new Padding(0, 0, 0, 6)
-        };
-        filterBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        filterBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        filterBar.Controls.Add(onlyAnomaliesToggle, 0, 0);
-        windowCountHint.Anchor = AnchorStyles.Right | AnchorStyles.Top;
-        windowCountHint.Margin = new Padding(0, 7, 2, 0);
-        filterBar.Controls.Add(windowCountHint, 1, 0);
-        page.Controls.Add(filterBar, 0, 0);
-
-        var listFrame = new RoundedPanel
-        {
-            Dock = DockStyle.Fill, BackColor = UiTheme.Card, BorderColor = UiTheme.Border,
-            Radius = 8, Padding = new Padding(1), Margin = Padding.Empty
-        };
-        listFrame.Controls.Add(windowsList);
-        page.Controls.Add(listFrame, 0, 1);
-
-        var bottomBar = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 1,
-            BackColor = UiTheme.Card, Margin = new Padding(0, 8, 0, 0)
-        };
-        bottomBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        bottomBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        var actions = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = UiTheme.Card, Margin = Padding.Empty };
-        ignoreClassButton.Margin = Padding.Empty;
-        actions.Controls.AddRange([rescueSelectedButton, ignoreProcessButton, ignoreClassButton]);
-        bottomBar.Controls.Add(actions, 0, 0);
-        var safetyNote = UiTheme.MakeLabel("仅移动通过异常判定的窗口，绝不误伤正常应用、上方副屏与全屏游戏", UiTheme.Small, UiTheme.TextDim);
-        safetyNote.Anchor = AnchorStyles.Right | AnchorStyles.Top;
-        safetyNote.Margin = new Padding(12, 9, 2, 0);
-        bottomBar.Controls.Add(safetyNote, 1, 0);
-        page.Controls.Add(bottomBar, 0, 2);
+        var page = Stack(UiTheme.Card, 3, 1);
+        page.Controls.Add(Bar(UiTheme.Card, onlyAnomaliesToggle, windowCountHint, new Padding(0, 2, 0, 10)), 0, 0);
+        page.Controls.Add(new ListFrame(windowsList, "未检测到异常窗口"), 0, 1);
+        var actions = Inline(UiTheme.Card, rescueSelectedButton, ignoreProcessButton, ignoreClassButton);
+        var note = UiTheme.MakeLabel("仅可召回判定为异常的窗口", UiTheme.Small, UiTheme.TextMuted);
+        page.Controls.Add(Bar(UiTheme.Card, actions, note, new Padding(0, 10, 0, 0)), 0, 2);
         return page;
     }
 
     private Control BuildHistoryTab()
     {
-        var page = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
-            BackColor = UiTheme.Card, Margin = Padding.Empty
-        };
-        page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        page.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
-        var listFrame = new RoundedPanel
-        {
-            Dock = DockStyle.Fill, BackColor = UiTheme.Card, BorderColor = UiTheme.Border,
-            Radius = 8, Padding = new Padding(1), Margin = Padding.Empty
-        };
-        listFrame.Controls.Add(historyList);
-        page.Controls.Add(listFrame, 0, 0);
-
-        var bottomBar = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 1,
-            BackColor = UiTheme.Card, Margin = new Padding(0, 8, 0, 0)
-        };
-        bottomBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        bottomBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        var note = UiTheme.MakeLabel("统一记录异常召回与防漂移归位（最近 200 条），选中行可在底部查看完整详情", UiTheme.Small, UiTheme.TextDim);
-        note.Margin = new Padding(2, 9, 0, 0);
-        bottomBar.Controls.Add(note, 0, 0);
-        clearHistoryButton.Margin = Padding.Empty;
-        bottomBar.Controls.Add(clearHistoryButton, 1, 0);
-        page.Controls.Add(bottomBar, 0, 1);
+        var page = Stack(UiTheme.Card, 2, 0);
+        page.Controls.Add(new ListFrame(historyList, "暂无恢复记录\n窗口归位、召回与撤回操作将显示在这里"), 0, 0);
+        var note = UiTheme.MakeLabel("保留最近 200 条记录，选中一行可在底部查看详情。", UiTheme.Small, UiTheme.TextMuted);
+        page.Controls.Add(Bar(UiTheme.Card, note, clearHistoryButton, new Padding(0, 10, 0, 0)), 0, 1);
         return page;
     }
 
@@ -680,69 +565,88 @@ internal sealed class WindowRescuePanel : UserControl
     {
         var page = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1,
+            Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1,
             BackColor = UiTheme.Card, Margin = Padding.Empty
         };
-        page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44));
-        page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28));
-        page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28));
+        for (int col = 0; col < 4; col++) page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, col < 2 ? 23 : 27));
         page.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        // Left: Scrollable settings card (Layer 2 drift guard + Layer 1 rescue)
-        var togglesCard = new RoundedPanel
-        {
-            Dock = DockStyle.Fill, BackColor = UiTheme.Blend(UiTheme.Card, UiTheme.Canvas, 0.45F),
-            Padding = new Padding(14, 10, 14, 10), Margin = new Padding(0, 0, 10, 0), Radius = 10
-        };
-        var togglesGrid = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3,
-            BackColor = togglesCard.BackColor, Margin = Padding.Empty
-        };
-        togglesGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        togglesGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        togglesGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        togglesGrid.Controls.Add(UiTheme.MakeLabel("守护开关与安全策略", UiTheme.Subheading, UiTheme.Text), 0, 0);
+        panelTips.SetToolTip(posAutoWakeToggle, "唤醒、切换屏幕或远程会话后，自动归位漂移窗口。");
+        panelTips.SetToolTip(posLockBaselineToggle, BaselineHint);
+        panelTips.SetToolTip(posMinNormalToggle, "仅校准还原位置，保持窗口最小化。");
+        panelTips.SetToolTip(autoWakeToggle, "唤醒、切换屏幕或远程会话后，在 1.5、4 和 7.5 秒时自动巡检。");
+        panelTips.SetToolTip(activateToggle, "激活或取消最小化时立即检查窗口是否异常。");
+        panelTips.SetToolTip(flatBarToggle, "恢复 Chrome、Edge 等浏览器异常塌陷的窗口高度。");
+        panelTips.SetToolTip(gameSilentToggle, "当前台为全屏或无边框游戏时，暂停自动恢复。");
+        panelTips.SetToolTip(notificationsToggle, "自动召回或归位窗口后显示托盘通知。");
 
-        var togglesFlow = new FlowLayoutPanel
+        page.Controls.Add(BuildPolicyCard("位置记忆", "按屏幕组合记录位置与大小",
+            [posEnabledToggle, posAutoWakeToggle, posLockBaselineToggle, posSyncSizeToggle, posMinNormalToggle],
+            BuildThresholdEditor()), 0, 0);
+        page.Controls.Add(BuildPolicyCard("异常召回", "检测屏外、坐标死锁和扁条窗口",
+            [enabledToggle, autoWakeToggle, activateToggle, flatBarToggle, gameSilentToggle, excludeOwnedToggle, notificationsToggle]), 1, 0);
+        page.Controls.Add(BuildWhitelistCard("忽略进程", "按应用进程名排除窗口", processCountLabel,
+            ignoredProcessesList, addProcessButton, removeProcessButton, resetProcessButton, last: false), 2, 0);
+        page.Controls.Add(BuildWhitelistCard("忽略类名", "按窗口类名排除窗口", classCountLabel,
+            ignoredClassesList, addClassButton, removeClassButton, resetClassButton, last: true), 3, 0);
+        return page;
+    }
+
+    private static Control BuildPolicyCard(string title, string subtitle, ToggleSwitch[] switches, Control? editor = null)
+    {
+        var card = SectionCard(last: false);
+        var grid = Stack(card.BackColor, 3, 2);
+        grid.Controls.Add(UiTheme.MakeLabel(title, UiTheme.Subheading, UiTheme.Text), 0, 0);
+        var hint = UiTheme.MakeLabel(subtitle, UiTheme.Small, UiTheme.TextMuted);
+        hint.Margin = new Padding(0, 4, 0, 8);
+        grid.Controls.Add(hint, 0, 1);
+
+        // Both policy columns share the same seven row slots. The threshold editor uses the final two.
+        var rows = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false,
-            AutoScroll = true, BackColor = togglesCard.BackColor, Margin = new Padding(0, 8, 0, 4)
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 7,
+            BackColor = card.BackColor, Margin = Padding.Empty
         };
-        UiTheme.UseDarkScrollbars(togglesFlow);
-
-        var driftSecLabel = UiTheme.MakeLabel("窗口防漂移与位置/大小记忆", UiTheme.SmallBold, UiTheme.Accent);
-        driftSecLabel.Margin = new Padding(0, 2, 0, 4);
-        togglesFlow.Controls.Add(driftSecLabel);
-
-        foreach (ToggleSwitch toggle in new[]
+        rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        for (int i = 0; i < rows.RowCount; i++) rows.RowStyles.Add(new RowStyle(SizeType.Percent, 1));
+        for (int i = 0; i < switches.Length; i++)
         {
-            posEnabledToggle, posAutoWakeToggle, posLockBaselineToggle, posSyncSizeToggle, posMinNormalToggle
-        })
-        {
-            toggle.Margin = new Padding(0, 2, 0, 5);
-            togglesFlow.Controls.Add(toggle);
+            var toggle = switches[i];
+            toggle.Anchor = AnchorStyles.Left;
+            toggle.Margin = Padding.Empty;
+            if (i == 0) toggle.Font = UiTheme.BodyBold;
+            rows.Controls.Add(toggle, 0, i);
         }
-
-        // Drift threshold row
-        var thresholdRow = new FlowLayoutPanel
+        if (editor is not null)
         {
-            AutoSize = true, WrapContents = false, BackColor = togglesCard.BackColor, Margin = new Padding(0, 2, 0, 10)
-        };
-        var thresholdLabel = UiTheme.MakeLabel("漂移触发阈值（px，4–200）", UiTheme.Body, UiTheme.TextMuted);
-        thresholdLabel.Margin = new Padding(0, 6, 8, 0);
+            rows.Controls.Add(editor, 0, switches.Length);
+            rows.SetRowSpan(editor, rows.RowCount - switches.Length);
+        }
+        grid.Controls.Add(rows, 0, 2);
+        card.Controls.Add(grid);
+        return card;
+    }
+
+    private Control BuildThresholdEditor()
+    {
+        Color background = UiTheme.Blend(UiTheme.Card, UiTheme.Canvas, 0.45F);
+        var editor = Stack(background, 2, -1);
+        editor.Dock = DockStyle.None;
+        editor.Anchor = AnchorStyles.Left;
+        var label = UiTheme.MakeLabel($"漂移阈值（{WindowPositionGuardSettings.MinDriftThresholdPx}–{WindowPositionGuardSettings.MaxDriftThresholdPx} px）",
+            UiTheme.SmallBold, UiTheme.TextMuted);
+        label.Margin = new Padding(0, 0, 0, 6);
+        editor.Controls.Add(label, 0, 0);
+        thresholdInput.AccessibleName = "漂移阈值（像素）";
         thresholdBox = new RoundedPanel
         {
-            Size = new Size(64, 30), BackColor = UiTheme.Surface, BorderColor = UiTheme.Border,
-            Radius = 7, Padding = new Padding(6, 5, 6, 4), Margin = new Padding(0, 0, 8, 0)
+            Size = new Size(72, 32), BackColor = UiTheme.Surface, BorderColor = UiTheme.Border,
+            Radius = 7, Padding = new Padding(6, 8, 6, 4)
         };
-        thresholdInput.Enter += (_, _) => { if (thresholdBox is not null) thresholdBox.BorderColor = UiTheme.Accent; };
-        thresholdInput.Leave += (_, _) => { if (thresholdBox is not null) thresholdBox.BorderColor = UiTheme.Border; };
+        thresholdInput.Enter += (_, _) => thresholdBox.BorderColor = UiTheme.Accent;
+        thresholdInput.Leave += (_, _) => thresholdBox.BorderColor = UiTheme.Border;
         thresholdInput.TextChanged += (_, _) =>
-        {
-            if (thresholdBox is not null)
-                thresholdBox.BorderColor = thresholdInput.Focused ? UiTheme.Accent : UiTheme.Border;
-        };
+            thresholdBox.BorderColor = thresholdInput.Focused ? UiTheme.Accent : UiTheme.Border;
         thresholdInput.KeyDown += (_, e) =>
         {
             if (e.KeyCode == Keys.Enter)
@@ -753,103 +657,60 @@ internal sealed class WindowRescuePanel : UserControl
             }
         };
         thresholdBox.Controls.Add(thresholdInput);
-        applyThresholdButton.MinimumSize = new Size(56, 30);
+        applyThresholdButton.MinimumSize = new Size(68, 32);
         applyThresholdButton.Padding = new Padding(10, 3, 10, 3);
-        applyThresholdButton.Margin = Padding.Empty;
-        thresholdRow.Controls.AddRange([thresholdLabel, thresholdBox, applyThresholdButton]);
-        togglesFlow.Controls.Add(thresholdRow);
-
-        var rescueSecLabel = UiTheme.MakeLabel("异常窗口恢复策略", UiTheme.SmallBold, UiTheme.Violet);
-        rescueSecLabel.Margin = new Padding(0, 4, 0, 4);
-        togglesFlow.Controls.Add(rescueSecLabel);
-
-        foreach (ToggleSwitch toggle in new[]
-        {
-            enabledToggle, autoWakeToggle, activateToggle, flatBarToggle,
-            gameSilentToggle, excludeOwnedToggle, notificationsToggle
-        })
-        {
-            toggle.Margin = new Padding(0, 2, 0, 5);
-            togglesFlow.Controls.Add(toggle);
-        }
-        togglesGrid.Controls.Add(togglesFlow, 0, 1);
-
-        var footerNote = UiTheme.MakeLabel("修改立即保存至 settings.json；绝不擅自修改开机自启。", UiTheme.Small, UiTheme.TextDim);
-        togglesGrid.Controls.Add(footerNote, 0, 2);
-        togglesCard.Controls.Add(togglesGrid);
-        page.Controls.Add(togglesCard, 0, 0);
-
-        // Middle: Ignored Processes
-        page.Controls.Add(BuildWhitelistCard(
-            "忽略进程白名单", processCountLabel, ignoredProcessesList,
-            addProcessButton, removeProcessButton, resetProcessButton,
-            new Padding(0, 0, 10, 0)), 1, 0);
-
-        // Right: Ignored Classes
-        page.Controls.Add(BuildWhitelistCard(
-            "忽略类名白名单", classCountLabel, ignoredClassesList,
-            addClassButton, removeClassButton, resetClassButton,
-            Padding.Empty), 2, 0);
-
-        return page;
+        editor.Controls.Add(Inline(background, thresholdBox, applyThresholdButton), 0, 1);
+        return editor;
     }
 
-    private static Control BuildWhitelistCard(
-        string title,
-        Label countLabel,
-        ListBox listBox,
-        VaultButton addButton,
-        VaultButton removeButton,
-        VaultButton resetButton,
-        Padding margin)
+    private static Control BuildWhitelistCard(string title, string subtitle, Label countLabel, ListBox list,
+        VaultButton add, VaultButton remove, VaultButton reset, bool last)
     {
-        var card = new RoundedPanel
-        {
-            Dock = DockStyle.Fill, BackColor = UiTheme.Blend(UiTheme.Card, UiTheme.Canvas, 0.45F),
-            Padding = new Padding(12, 10, 12, 10), Margin = margin, Radius = 10
-        };
-        var grid = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3,
-            BackColor = card.BackColor, Margin = Padding.Empty
-        };
-        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
-        var head = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = card.BackColor, Margin = new Padding(0, 0, 0, 6) };
-        head.Controls.Add(UiTheme.MakeLabel(title, UiTheme.Subheading, UiTheme.Text));
-        countLabel.Margin = new Padding(8, 3, 0, 0);
-        head.Controls.Add(countLabel);
-        grid.Controls.Add(head, 0, 0);
-
-        var frame = new RoundedPanel
-        {
-            Dock = DockStyle.Fill, BackColor = UiTheme.Card, BorderColor = UiTheme.Border,
-            Radius = 8, Padding = new Padding(4), Margin = Padding.Empty
-        };
-        frame.Controls.Add(listBox);
-        grid.Controls.Add(frame, 0, 1);
-
-        var buttons = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Fill, AutoSize = true, WrapContents = true,
-            BackColor = card.BackColor, Margin = new Padding(0, 8, 0, 0)
-        };
-        addButton.MinimumSize = new Size(52, 30);
-        addButton.Padding = new Padding(9, 4, 9, 4);
-        addButton.Margin = new Padding(0, 0, 6, 4);
-        removeButton.MinimumSize = new Size(68, 30);
-        removeButton.Padding = new Padding(9, 4, 9, 4);
-        removeButton.Margin = new Padding(0, 0, 6, 4);
-        resetButton.MinimumSize = new Size(64, 30);
-        resetButton.Padding = new Padding(8, 4, 8, 4);
-        resetButton.Margin = new Padding(0, 0, 0, 4);
-        buttons.Controls.AddRange([addButton, removeButton, resetButton]);
-        grid.Controls.Add(buttons, 0, 2);
-
+        var card = SectionCard(last);
+        var grid = Stack(card.BackColor, 4, 2);
+        grid.Controls.Add(Bar(card.BackColor, UiTheme.MakeLabel(title, UiTheme.Subheading, UiTheme.Text),
+            countLabel, Padding.Empty), 0, 0);
+        var hint = UiTheme.MakeLabel(subtitle, UiTheme.Small, UiTheme.TextMuted);
+        hint.Margin = new Padding(0, 4, 0, 12);
+        grid.Controls.Add(hint, 0, 1);
+        list.Resize += (_, _) => FitWhitelistRows(list);
+        grid.Controls.Add(new ListFrame(list, "暂无" + title), 0, 2);
+        grid.Controls.Add(ButtonGrid(card.BackColor, 3, add, remove, reset), 0, 3);
         card.Controls.Add(grid);
         return card;
+    }
+
+    private static void FitWhitelistRows(ListBox list)
+    {
+        // Keep both lists aligned and show all 16 default exclusions at the standard window size.
+        int height = Math.Clamp(list.ClientSize.Height / 16, UiTheme.ScaleLogical(list, 22), UiTheme.ScaleLogical(list, 30));
+        if (list.ItemHeight != height) list.ItemHeight = height;
+    }
+
+    private sealed class ListFrame : RoundedPanel
+    {
+        private readonly Label empty;
+
+        public ListFrame(Control list, string message)
+        {
+            Dock = DockStyle.Fill;
+            Radius = 8;
+            Padding = new Padding(list is ListBox ? 4 : 2);
+            list.Margin = Padding.Empty;
+            empty = UiTheme.MakeLabel(message, UiTheme.Body, UiTheme.TextMuted, autoSize: false);
+            empty.BackColor = UiTheme.Card;
+            empty.TextAlign = ContentAlignment.MiddleCenter;
+            empty.Dock = DockStyle.Fill;
+            Controls.Add(empty);
+            Controls.Add(list);
+        }
+
+        public static void UpdateHint(Control list, int count, string? message = null)
+        {
+            if (list.Parent is not ListFrame frame) return;
+            if (count == 0 && message is not null) frame.empty.Text = message;
+            frame.empty.Visible = count == 0;
+        }
     }
 
     private void WireEvents()
@@ -891,7 +752,7 @@ internal sealed class WindowRescuePanel : UserControl
         hotkeyRecorder.RecordingStateChanged += isRec =>
         {
             controller.SetHotkeySuspended(isRec);
-            if (isRec) hotkeyBadge.Set("录制中：请按下组合键（Esc 取消）", UiTheme.Sky);
+            if (isRec) SetHotkeyBadge("正在录制", UiTheme.Sky, "按 Esc 取消，Backspace 清空。");
         };
         hotkeyRecorder.RecordingCancelled += (_, _) =>
         {
@@ -901,15 +762,11 @@ internal sealed class WindowRescuePanel : UserControl
         hotkeyRecorder.DraftChanged += (_, _) =>
         {
             UpdateHotkeyButtons(controller.Settings.Hotkey, controller.CurrentHotkeyState);
-            hotkeyBadge.Set(
-                string.IsNullOrEmpty(hotkeyRecorder.DraftHotkey)
-                    ? "待应用：将移除全局快捷键"
-                    : $"待应用：{hotkeyRecorder.DraftHotkey}（点击“应用快捷键”生效）",
-                UiTheme.Sky);
+            ApplyHotkeyBadge(controller.CurrentHotkeyState);
         };
         hotkeyRecorder.ValidationError += message =>
         {
-            hotkeyBadge.Set(message, UiTheme.Danger);
+            SetHotkeyBadge("组合键无效", UiTheme.Danger, message);
             setStatus(message);
         };
 
@@ -1165,7 +1022,7 @@ internal sealed class WindowRescuePanel : UserControl
         if (!WindowHotkey.TryParse(draft, out WindowHotkey parsed, out string? error))
         {
             string msg = error ?? "快捷键格式无效。";
-            hotkeyBadge.Set(msg, UiTheme.Danger);
+            SetHotkeyBadge("快捷键无效", UiTheme.Danger, msg);
             setStatus(msg);
             return;
         }
@@ -1219,6 +1076,9 @@ internal sealed class WindowRescuePanel : UserControl
         RefreshFromController();
     }
 
+    private static string RectLines(WinRect rect, string state = "") =>
+        $"({rect.Left}, {rect.Top})\n{rect.Width} × {rect.Height}{state}";
+
     private void PopulateDriftList()
     {
         nint? selectedHandle = SelectedDriftEvaluation()?.Window.Handle;
@@ -1229,9 +1089,12 @@ internal sealed class WindowRescuePanel : UserControl
             : all;
 
         string topoSummary = WindowPositionEvaluator.FormatMonitorsSummary(pg.LastMonitors);
+        string screens = pg.LastMonitors.Count > 3 ? $"{pg.LastMonitors.Count} 个屏幕" : topoSummary;
         driftTopologyHint.Text = pg.HasBaselineForCurrentTopology
-            ? $"当前拓扑（{topoSummary}）· 已记忆 {pg.TrackedCount} 窗 · 漂移 {pg.DriftedCount}"
-            : $"当前拓扑（{topoSummary}）尚未记录基线，点击上方“记录当前窗口位置”保存";
+            ? $"当前屏幕   {screens}    ·    显示 {visible.Count} 个窗口"
+            : $"当前屏幕   {screens}    ·    暂无基线，请先记录当前窗口位置";
+        if (panelTips.GetToolTip(driftTopologyHint) != topoSummary)
+            panelTips.SetToolTip(driftTopologyHint, topoSummary);
 
         populatingLists = true;
         driftList.BeginUpdate();
@@ -1250,23 +1113,21 @@ internal sealed class WindowRescuePanel : UserControl
                 string proc = string.IsNullOrWhiteSpace(eval.Window.ProcessName) ? $"PID:{eval.Window.ProcessId}" : eval.Window.ProcessName;
                 string title = string.IsNullOrWhiteSpace(eval.Window.Title) ? $"({eval.Window.ClassName})" : eval.Window.Title;
                 WinRect currentRect = eval.Window.IsIconic ? eval.Window.NormalRect : eval.Window.WindowRect;
-                string currentStr = currentRect.Left <= -10000 || currentRect.Top <= -10000
-                    ? (eval.Window.IsIconic ? "(-32000) 已最小化" : "(-32000) 坐标死锁")
-                    : currentRect.FormatCompact() + (eval.Window.IsZoomed ? " [最大]" : eval.Window.IsIconic ? " [最小]" : "");
+                string state = eval.Window.IsZoomed ? "  最大化" : eval.Window.IsIconic ? "  最小化" : "";
                 string recordedStr = eval.Baseline is { } b
-                    ? b.NormalRect.FormatCompact() + (b.IsMaximized ? " [最大]" : "")
+                    ? RectLines(b.NormalRect, b.IsMaximized ? "  最大化" : "")
                     : "—";
+                string delta = eval.FormatDelta();
 
                 var item = new ListViewItem(statusText)
                 {
                     Tag = eval,
-                    ToolTipText = $"{proc} · {title}\n当前：{currentRect.FormatCompact()}\n基线：{recordedStr}\n状态：{eval.Reason}"
+                    ToolTipText = $"{proc} · {title}\n当前：{currentRect.FormatCompact()}{state}\n基线：{recordedStr.Replace('\n', ' ')}\n偏移：{delta}\n{eval.Reason}"
                 };
-                item.SubItems.Add(proc);
-                item.SubItems.Add(title);
-                item.SubItems.Add(currentStr);
+                item.SubItems.Add($"{proc}\n{title}");
+                item.SubItems.Add(RectLines(currentRect, state));
                 item.SubItems.Add(recordedStr);
-                item.SubItems.Add(eval.FormatDelta());
+                item.SubItems.Add(delta);
                 driftList.Items.Add(item);
                 if (selectedHandle is { } h && eval.Window.Handle == h) item.Selected = true;
             }
@@ -1278,7 +1139,9 @@ internal sealed class WindowRescuePanel : UserControl
             driftList.EndUpdate();
             populatingLists = false;
         }
-        UiTheme.FitLastColumn(driftList);
+        ListFrame.UpdateHint(driftList, visible.Count, onlyDriftedToggle.Checked
+            ? "没有漂移窗口\n关闭“仅显示已漂移”可查看其他窗口" : "暂无可记录的窗口");
+        driftList.FitColumns();
         UpdateDriftActionButtons();
     }
 
@@ -1287,6 +1150,7 @@ internal sealed class WindowRescuePanel : UserControl
         string? prevId = (presetsList.SelectedItem as WindowPositionPreset)?.Id;
         var presets = controller.PositionGuard.Presets;
         presetCountLabel.Text = $"{presets.Count} 份";
+        ListFrame.UpdateHint(presetsList, presets.Count);
 
         presetsList.BeginUpdate();
         presetsList.Items.Clear();
@@ -1306,28 +1170,29 @@ internal sealed class WindowRescuePanel : UserControl
         if (e.Index < 0 || e.Index >= presetsList.Items.Count || presetsList.Items[e.Index] is not WindowPositionPreset preset)
             return;
         bool selected = (e.State & DrawItemState.Selected) != 0;
-        Color bg = selected ? UiTheme.Blend(UiTheme.Card, UiTheme.Accent, 0.22F) : UiTheme.Card;
-        using (var brush = new SolidBrush(bg)) e.Graphics.FillRectangle(brush, e.Bounds);
-
-        int padX = UiTheme.ScaleLogical(this, 8);
-        int topPad = UiTheme.ScaleLogical(this, 4);
-        int titleH = UiTheme.ScaleLogical(this, 19);
-        int metaH = UiTheme.ScaleLogical(this, 17);
-        var titleRect = new Rectangle(e.Bounds.X + padX, e.Bounds.Y + topPad, e.Bounds.Width - padX * 2, titleH);
-        var metaRect = new Rectangle(e.Bounds.X + padX, e.Bounds.Y + topPad + titleH, e.Bounds.Width - padX * 2, metaH);
-        TextRenderer.DrawText(e.Graphics, preset.Name, UiTheme.BodyBold, titleRect, UiTheme.Text,
-            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+        PaintRow(e.Graphics, presetsList, e.Bounds, selected, true, e.Index % 2 != 0);
+        int padX = UiTheme.ScaleLogical(this, 10);
+        int line = UiTheme.ScaleLogical(this, 20);
+        var titleRect = new Rectangle(e.Bounds.X + padX, e.Bounds.Y + e.Bounds.Height / 2 - line, e.Bounds.Width - padX * 2, line);
+        if (titleRect.Width <= 0) return;
+        TextRenderer.DrawText(e.Graphics, preset.Name, UiTheme.BodyBold, titleRect, UiTheme.Text, CellText);
 
         string currentTopo = controller.PositionGuard.CurrentTopologyKey;
-        bool topoMatches = string.IsNullOrEmpty(currentTopo) || StringComparer.Ordinal.Equals(preset.TopologyKey, currentTopo);
-        string metaPrefix = $"{preset.Windows.Count} 窗 · {preset.Monitors.Count} 屏 · ";
-        string topoTag = topoMatches ? "当前拓扑匹配" : "需跨屏适配";
-        var prefixSize = TextRenderer.MeasureText(e.Graphics, metaPrefix, UiTheme.Small, new Size(int.MaxValue, metaH), TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-        TextRenderer.DrawText(e.Graphics, metaPrefix, UiTheme.Small, metaRect, UiTheme.TextMuted,
-            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-        var tagRect = new Rectangle(metaRect.X + prefixSize.Width, metaRect.Y, Math.Max(10, metaRect.Width - prefixSize.Width), metaRect.Height);
-        TextRenderer.DrawText(e.Graphics, topoTag, UiTheme.SmallBold, tagRect, topoMatches ? UiTheme.Accent : UiTheme.Amber,
-            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+        bool topoMatches = StringComparer.Ordinal.Equals(preset.TopologyKey, currentTopo);
+        string meta = $"{preset.Windows.Count} 窗口 · {preset.Monitors.Count} 屏";
+        var metaRect = titleRect;
+        metaRect.Offset(0, line);
+        if (!string.IsNullOrEmpty(currentTopo))
+        {
+            string tag = topoMatches ? "屏幕匹配" : "需跨屏适配";
+            int tagWidth = TextRenderer.MeasureText(e.Graphics, tag, UiTheme.SmallBold,
+                new Size(int.MaxValue, line), CellText).Width;
+            TextRenderer.DrawText(e.Graphics, tag, UiTheme.SmallBold, metaRect,
+                topoMatches ? UiTheme.Accent : UiTheme.Amber, CellText | TextFormatFlags.Right);
+            metaRect.Width -= tagWidth + padX;
+        }
+        if (metaRect.Width > 0)
+            TextRenderer.DrawText(e.Graphics, meta, UiTheme.Small, metaRect, UiTheme.TextMuted, CellText);
     }
 
     private void PopulateWindowsList()
@@ -1339,8 +1204,8 @@ internal sealed class WindowRescuePanel : UserControl
             : all.ToList();
 
         windowCountHint.Text = onlyAnomaliesToggle.Checked
-            ? $"当前显示 {visible.Count} 个异常窗口 / 共监测 {all.Count} 个窗口"
-            : $"当前显示全部 {visible.Count} 个监测窗口（含正常与已排除窗口）";
+            ? $"共监测 {all.Count} 个窗口    ·    异常 {visible.Count}"
+            : $"显示全部 {visible.Count} 个窗口，包含正常及已排除的窗口";
 
         populatingLists = true;
         windowsList.BeginUpdate();
@@ -1358,12 +1223,11 @@ internal sealed class WindowRescuePanel : UserControl
                 var item = new ListViewItem(statusText)
                 {
                     Tag = eval,
-                    ToolTipText = $"{proc} · {title}\n当前：{eval.Window.WindowRect.FormatCompact()}\nNormal：{eval.Window.NormalRect.FormatCompact()}\n判定：{eval.Reason}"
+                    ToolTipText = $"{proc} · {title}\n类名：{eval.Window.ClassName}\n当前：{eval.Window.WindowRect.FormatCompact()}\n还原：{eval.Window.NormalRect.FormatCompact()}\n判定：{eval.Reason}"
                 };
-                item.SubItems.Add(proc);
-                item.SubItems.Add(title);
-                item.SubItems.Add(eval.Window.WindowRect.FormatCompact());
-                item.SubItems.Add(eval.Window.NormalRect.FormatCompact());
+                item.SubItems.Add($"{proc}\n{title}");
+                item.SubItems.Add(RectLines(eval.Window.WindowRect));
+                item.SubItems.Add(RectLines(eval.Window.NormalRect));
                 item.SubItems.Add(eval.Reason);
                 windowsList.Items.Add(item);
                 if (selectedHandle is { } h && eval.Window.Handle == h) item.Selected = true;
@@ -1376,9 +1240,15 @@ internal sealed class WindowRescuePanel : UserControl
             windowsList.EndUpdate();
             populatingLists = false;
         }
-        UiTheme.FitLastColumn(windowsList);
+        ListFrame.UpdateHint(windowsList, visible.Count, onlyAnomaliesToggle.Checked
+            ? "未检测到异常窗口\n关闭“仅显示异常窗口”可查看全部窗口" : "暂无监测窗口");
+        windowsList.FitColumns();
         UpdateWindowActionButtons();
     }
+
+    private static string OutcomeText(WindowRescueRecord record) =>
+        record.Outcome == WindowRescueOutcome.Rescued && record.Anomaly == WindowAnomalyKind.PositionDrifted
+            ? "已归位" : WindowRescueEvaluator.OutcomeDisplayName(record.Outcome);
 
     private void PopulateHistoryList()
     {
@@ -1389,19 +1259,18 @@ internal sealed class WindowRescuePanel : UserControl
             historyList.Items.Clear();
             foreach (WindowRescueRecord rec in controller.History)
             {
-                string coords = rec.AfterRect.IsEmpty
-                    ? rec.BeforeRect.FormatCompact() + " → 未移动"
-                    : $"{rec.BeforeRect.FormatCompact()} → {rec.AfterRect.FormatCompact()}";
-                string outcomeText = WindowRescueEvaluator.OutcomeDisplayName(rec.Outcome);
-                string detailCol = string.IsNullOrWhiteSpace(rec.Details) ? outcomeText : $"{outcomeText} · {rec.Details}";
+                string after = rec.AfterRect.IsEmpty ? "未移动" : rec.AfterRect.FormatCompact();
+                string coords = $"前  {rec.BeforeRect.FormatCompact()}\n后  {after}";
+                string outcomeText = OutcomeText(rec);
+                string detailCol = string.IsNullOrWhiteSpace(rec.Details) ? outcomeText : $"{outcomeText}\n{rec.Details}";
 
-                var item = new ListViewItem(rec.Timestamp.LocalDateTime.ToString("MM-dd HH:mm:ss"))
+                var item = new ListViewItem($"{rec.Timestamp.LocalDateTime:HH:mm:ss}\n{rec.Timestamp.LocalDateTime:MM-dd}")
                 {
                     Tag = rec,
                     ToolTipText = $"{rec.Trigger} | {rec.ProcessName} · {rec.Title}\n{coords}\n{detailCol}"
                 };
                 item.SubItems.Add(rec.Trigger);
-                item.SubItems.Add($"{rec.ProcessName} · {rec.Title}");
+                item.SubItems.Add($"{rec.ProcessName}\n{rec.Title}");
                 item.SubItems.Add(WindowRescueEvaluator.AnomalyDisplayName(rec.Anomaly));
                 item.SubItems.Add(coords);
                 item.SubItems.Add(detailCol);
@@ -1413,7 +1282,8 @@ internal sealed class WindowRescuePanel : UserControl
             historyList.EndUpdate();
             populatingLists = false;
         }
-        UiTheme.FitLastColumn(historyList);
+        ListFrame.UpdateHint(historyList, historyList.Items.Count);
+        historyList.FitColumns();
         clearHistoryButton.Enabled = controller.History.Count > 0;
     }
 
@@ -1452,6 +1322,7 @@ internal sealed class WindowRescuePanel : UserControl
 
     private static void SyncListBox(ListBox box, IReadOnlyList<string> items)
     {
+        ListFrame.UpdateHint(box, items.Count);
         if (box.Items.Count == items.Count)
         {
             bool identical = true;
@@ -1509,88 +1380,169 @@ internal sealed class WindowRescuePanel : UserControl
 
     private enum ListMode { Drift, Anomaly, History }
 
-    /// <summary>Single-pass owner-drawn dark ListView (no duplicate DrawSubItem paint).</summary>
-    private static ListView CreateRescueListView(ListMode mode, params (string Title, int Width)[] columns)
+    private const TextFormatFlags CellText = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix |
+        TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter;
+
+    private static void PaintRow(Graphics graphics, Control owner, Rectangle bounds, bool selected, bool first, bool alternate)
     {
-        var view = new ListView
+        var background = selected ? UiTheme.Blend(UiTheme.Card, UiTheme.Accent, 0.14F)
+            : alternate ? UiTheme.Blend(UiTheme.Card, UiTheme.Surface, 0.36F) : UiTheme.Card;
+        using var fill = new SolidBrush(background);
+        graphics.FillRectangle(fill, bounds);
+        if (selected && first)
         {
-            View = View.Details,
-            FullRowSelect = true,
-            HideSelection = false,
-            ShowItemToolTips = true,
-            BorderStyle = BorderStyle.None,
-            BackColor = UiTheme.Card,
-            ForeColor = UiTheme.Text,
-            Font = UiTheme.Body,
-            OwnerDraw = true,
-            HeaderStyle = ColumnHeaderStyle.Nonclickable,
-            Dock = DockStyle.Fill,
-            Margin = Padding.Empty
-        };
-        foreach (var column in columns) view.Columns.Add(column.Title, column.Width);
-        view.DrawColumnHeader += (_, e) =>
+            using var stripe = new SolidBrush(UiTheme.Accent);
+            graphics.FillRectangle(stripe, bounds.X, bounds.Y, UiTheme.ScaleLogical(owner, 3), bounds.Height);
+        }
+    }
+
+    private sealed class RescueListView : ListView
+    {
+        private readonly (string Title, int Weight)[] columns;
+        private readonly ListMode mode;
+        private bool fitting;
+
+        public RescueListView(ListMode mode, params (string Title, int Weight)[] columns)
         {
-            using (var fill = new SolidBrush(UiTheme.Surface)) e.Graphics.FillRectangle(fill, e.Bounds);
-            var textBounds = Rectangle.Inflate(e.Bounds, -8, 0);
-            TextRenderer.DrawText(e.Graphics, e.Header?.Text ?? "", UiTheme.SmallBold, textBounds, UiTheme.TextMuted,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            this.mode = mode;
+            this.columns = columns;
+            DoubleBuffered = true;
+            View = View.Details;
+            FullRowSelect = true;
+            HideSelection = false;
+            ShowItemToolTips = true;
+            BorderStyle = BorderStyle.None;
+            BackColor = UiTheme.Card;
+            ForeColor = UiTheme.Text;
+            Font = UiTheme.Subheading;
+            OwnerDraw = true;
+            HeaderStyle = ColumnHeaderStyle.Nonclickable;
+            Dock = DockStyle.Fill;
+            Margin = Padding.Empty;
+            foreach (var column in columns) Columns.Add(column.Title, column.Weight);
+            DrawItem += (_, e) => e.DrawDefault = false;
+            DrawColumnHeader += DrawHeading;
+            DrawSubItem += DrawCell;
+            ClientSizeChanged += (_, _) => FitColumns();
+            VisibleChanged += (_, _) => FitColumns();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            UiTheme.SetNativeTheme(Handle, "DarkMode_Explorer");
+            IntPtr header = SendMessage(Handle, 0x101F /* LVM_GETHEADER */, IntPtr.Zero, IntPtr.Zero);
+            if (header != IntPtr.Zero) UiTheme.SetNativeTheme(header, "DarkMode_ItemsView");
+            FitColumns();
+        }
+
+        public void FitColumns()
+        {
+            if (fitting || IsDisposed || !IsHandleCreated || !Visible || ClientSize.Width < 100) return;
+            fitting = true;
+            try
+            {
+                // Round cumulative percentages to keep the last column inside the native client area.
+                // First shrink columns, then grow them so a transient scrollbar cannot steal row space.
+                int width = ClientSize.Width - 2;
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    int percent = 0, left = 0;
+                    for (int i = 0; i < columns.Length; i++)
+                    {
+                        percent += columns[i].Weight;
+                        int right = width * percent / 100;
+                        int desired = right - left;
+                        int current = Columns[i].Width;
+                        if (pass == 0 ? current > desired : current < desired)
+                            Columns[i].Width = desired;
+                        left = right;
+                    }
+                }
+            }
+            finally { fitting = false; }
+        }
+
+        private void DrawHeading(object? sender, DrawListViewColumnHeaderEventArgs e)
+        {
+            using var fill = new SolidBrush(UiTheme.Surface);
+            e.Graphics.FillRectangle(fill, e.Bounds);
+            var bounds = Rectangle.Inflate(e.Bounds, -UiTheme.ScaleLogical(this, 10), 0);
+            if (bounds.Width > 0)
+                TextRenderer.DrawText(e.Graphics, e.Header?.Text ?? "", UiTheme.SmallBold, bounds, UiTheme.TextMuted, CellText);
             using var line = new Pen(UiTheme.Border);
             e.Graphics.DrawLine(line, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
-        };
-        view.DrawItem += (_, e) => e.DrawDefault = false;
-        view.DrawSubItem += (_, e) =>
-        {
-            if (e.Item is null) return;
-            var bounds = e.Bounds;
-            if (e.ColumnIndex == 0 && view.Columns.Count > 0)
-                bounds = new Rectangle(bounds.X, bounds.Y, view.Columns[0].Width, bounds.Height);
-            Color bg = e.Item.Selected ? UiTheme.Blend(UiTheme.Card, UiTheme.Accent, 0.22F)
-                : e.ItemIndex % 2 == 0 ? UiTheme.Card : UiTheme.Blend(UiTheme.Card, UiTheme.Surface, 0.45F);
-            using (var fill = new SolidBrush(bg)) e.Graphics.FillRectangle(fill, bounds);
+        }
 
-            Color fg;
-            Font font;
-            if (mode == ListMode.History)
-            {
-                fg = e.ColumnIndex == 5 ? ResolveRowStatusColor(e.Item.Tag)
-                    : e.ColumnIndex == 2 ? UiTheme.Text
-                    : UiTheme.TextMuted;
-                font = e.ColumnIndex == 5 ? UiTheme.SmallBold
-                    : e.ColumnIndex is 0 or 4 ? UiTheme.Mono
-                    : UiTheme.Body;
-            }
-            else if (mode == ListMode.Drift)
-            {
-                fg = e.ColumnIndex == 0 ? ResolveRowStatusColor(e.Item.Tag)
-                    : e.ColumnIndex == 5 && e.Item.Tag is WindowDriftEvaluation { Status: WindowDriftStatus.Drifted } ? UiTheme.Amber
-                    : e.ColumnIndex is 1 or 2 ? UiTheme.Text
-                    : UiTheme.TextMuted;
-                font = e.ColumnIndex == 0 ? UiTheme.SmallBold
-                    : e.ColumnIndex is 3 or 4 or 5 ? UiTheme.Mono
-                    : UiTheme.Body;
-            }
-            else
-            {
-                fg = e.ColumnIndex == 0 ? ResolveRowStatusColor(e.Item.Tag)
-                    : e.ColumnIndex is 1 or 2 ? UiTheme.Text
-                    : UiTheme.TextMuted;
-                font = e.ColumnIndex == 0 ? UiTheme.SmallBold
-                    : e.ColumnIndex is 3 or 4 ? UiTheme.Mono
-                    : UiTheme.Body;
-            }
-            var textBounds = Rectangle.Inflate(bounds, -8, 0);
-            TextRenderer.DrawText(e.Graphics, e.SubItem?.Text ?? "", font, textBounds, fg,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-        };
-        view.HandleCreated += (_, _) =>
+        private void DrawCell(object? sender, DrawListViewSubItemEventArgs e)
         {
-            UiTheme.SetNativeTheme(view.Handle, "DarkMode_Explorer");
-            IntPtr header = SendMessage(view.Handle, 0x101F /* LVM_GETHEADER */, IntPtr.Zero, IntPtr.Zero);
-            if (header != IntPtr.Zero) UiTheme.SetNativeTheme(header, "DarkMode_ItemsView");
-        };
-        view.Resize += (_, _) => UiTheme.FitLastColumn(view);
-        view.VisibleChanged += (_, _) => { if (view.Visible) UiTheme.FitLastColumn(view); };
-        return view;
+            if (e.Item is null || e.SubItem is null) return;
+            int col = e.ColumnIndex;
+            var bounds = e.Bounds;
+            if (col == 0) bounds.Width = Columns[0].Width;
+            PaintRow(e.Graphics, this, bounds, e.Item.Selected, col == 0, e.ItemIndex % 2 != 0);
+            bounds.Inflate(-UiTheme.ScaleLogical(this, 10), 0);
+            if (bounds.Width <= 0) return;
+
+            string text = e.SubItem.Text;
+            if (mode != ListMode.History && col == 0)
+            {
+                DrawStatus(e.Graphics, bounds, text, ResolveRowStatusColor(e.Item.Tag));
+                return;
+            }
+            if (mode != ListMode.History && col == 4)
+            {
+                bool drifted = e.Item.Tag is WindowDriftEvaluation { Status: WindowDriftStatus.Drifted };
+                DrawWrapped(e.Graphics, bounds, text, drifted ? UiTheme.Mono : UiTheme.Small,
+                    drifted ? UiTheme.Amber : UiTheme.TextMuted);
+                return;
+            }
+            if (mode == ListMode.History && col is 1 or 3)
+            {
+                DrawWrapped(e.Graphics, bounds, text, UiTheme.Small, UiTheme.TextMuted);
+                return;
+            }
+
+            bool numeric = mode == ListMode.History ? col is 0 or 4 : col is 2 or 3;
+            var firstFont = numeric ? UiTheme.Mono : UiTheme.BodyBold;
+            var secondFont = numeric ? UiTheme.Mono : UiTheme.Small;
+            var color = mode == ListMode.History && col == 5 ? ResolveRowStatusColor(e.Item.Tag) : UiTheme.Text;
+            int split = text.IndexOf('\n');
+            if (split < 0)
+            {
+                TextRenderer.DrawText(e.Graphics, text, firstFont, bounds, color, CellText);
+                return;
+            }
+
+            int line = UiTheme.ScaleLogical(this, 20);
+            var top = new Rectangle(bounds.X, bounds.Y + bounds.Height / 2 - line, bounds.Width, line);
+            TextRenderer.DrawText(e.Graphics, text.AsSpan(0, split), firstFont, top, color, CellText);
+            top.Offset(0, line);
+            TextRenderer.DrawText(e.Graphics, text.AsSpan(split + 1), secondFont, top, UiTheme.TextMuted, CellText);
+        }
+
+        private void DrawStatus(Graphics graphics, Rectangle bounds, string text, Color color)
+        {
+            int padding = UiTheme.ScaleLogical(this, 8);
+            int height = UiTheme.ScaleLogical(this, 24);
+            int width = TextRenderer.MeasureText(graphics, text, UiTheme.SmallBold, new Size(int.MaxValue, height), CellText).Width;
+            var badge = new Rectangle(bounds.X, bounds.Y + (bounds.Height - height) / 2,
+                Math.Min(bounds.Width, width + padding * 2), height);
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using var path = UiTheme.RoundedRect(badge, UiTheme.ScaleLogical(this, 6));
+            using var fill = new SolidBrush(UiTheme.Blend(UiTheme.Card, color, 0.12F));
+            graphics.FillPath(fill, path);
+            TextRenderer.DrawText(graphics, text, UiTheme.SmallBold, badge, color, CellText | TextFormatFlags.HorizontalCenter);
+        }
+
+        private static void DrawWrapped(Graphics graphics, Rectangle bounds, string text, Font font, Color color)
+        {
+            const TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix |
+                TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.TextBoxControl;
+            var measured = TextRenderer.MeasureText(graphics, text, font, new Size(bounds.Width, int.MaxValue), flags);
+            if (measured.Height < bounds.Height) bounds.Y += (bounds.Height - measured.Height) / 2;
+            TextRenderer.DrawText(graphics, text, font, bounds, color, flags);
+        }
     }
 
     private static Color ResolveRowStatusColor(object? tag) => tag switch
@@ -1619,25 +1571,36 @@ internal sealed class WindowRescuePanel : UserControl
         _ => UiTheme.Text
     };
 
+    private void ShowFullItemNames(ListBox list)
+    {
+        list.MouseMove += (_, e) =>
+        {
+            int index = list.IndexFromPoint(e.Location);
+            string name = index >= 0 && index < list.Items.Count
+                ? list.Items[index] is WindowPositionPreset preset ? preset.Name : list.Items[index]?.ToString() ?? ""
+                : "";
+            if (panelTips.GetToolTip(list) != name) panelTips.SetToolTip(list, name);
+        };
+    }
+
     private static ListBox CreateDarkListBox()
     {
         var box = new ListBox
         {
             Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, IntegralHeight = false,
             BackColor = UiTheme.Card, ForeColor = UiTheme.Text, Font = UiTheme.Body,
-            DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 26
+            DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 30
         };
         box.DrawItem += (_, e) =>
         {
             if (e.Index < 0 || e.Index >= box.Items.Count) return;
             if (box.Items[e.Index] is WindowPositionPreset) return; // Presets have custom two-line DrawPresetItem
             bool selected = (e.State & DrawItemState.Selected) != 0;
-            Color bg = selected ? UiTheme.Blend(UiTheme.Card, UiTheme.Accent, 0.24F) : UiTheme.Card;
-            using (var brush = new SolidBrush(bg)) e.Graphics.FillRectangle(brush, e.Bounds);
+            PaintRow(e.Graphics, box, e.Bounds, selected, true, e.Index % 2 != 0);
             string text = box.Items[e.Index]?.ToString() ?? "";
-            var rect = Rectangle.Inflate(e.Bounds, -8, 0);
-            TextRenderer.DrawText(e.Graphics, text, UiTheme.Body, rect, selected ? UiTheme.Text : UiTheme.TextMuted,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            var rect = Rectangle.Inflate(e.Bounds, -UiTheme.ScaleLogical(box, 8), 0);
+            if (rect.Width > 0)
+                TextRenderer.DrawText(e.Graphics, text, UiTheme.Body, rect, selected ? UiTheme.Text : UiTheme.TextMuted, CellText);
         };
         UiTheme.UseDarkScrollbars(box);
         return box;
@@ -1683,7 +1646,7 @@ internal sealed class WindowRescuePanel : UserControl
         public override Size GetPreferredSize(Size proposedSize)
         {
             var measured = TextRenderer.MeasureText(Text, Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-            return new Size(measured.Width + UiTheme.ScaleLogical(this, 22), UiTheme.ScaleLogical(this, 24));
+            return new Size(measured.Width + UiTheme.ScaleLogical(this, 34), UiTheme.ScaleLogical(this, 26));
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -1694,10 +1657,13 @@ internal sealed class WindowRescuePanel : UserControl
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             var bounds = new RectangleF(0.5F, 0.5F, Width - 1.5F, Height - 1.5F);
             using var path = UiTheme.RoundedRect(bounds, Height / 2F);
-            using (var fill = new SolidBrush(UiTheme.Blend(parent, pillColor, 0.16F))) e.Graphics.FillPath(fill, path);
-            using (var pen = new Pen(UiTheme.Blend(parent, pillColor, 0.45F))) e.Graphics.DrawPath(pen, path);
-            TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, pillColor,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            using (var fill = new SolidBrush(UiTheme.Blend(parent, pillColor, 0.11F))) e.Graphics.FillPath(fill, path);
+            using (var pen = new Pen(UiTheme.Blend(parent, pillColor, 0.32F))) e.Graphics.DrawPath(pen, path);
+            int diameter = UiTheme.ScaleLogical(this, 6);
+            using var dot = new SolidBrush(pillColor);
+            e.Graphics.FillEllipse(dot, UiTheme.ScaleLogical(this, 10), (Height - diameter) / 2, diameter, diameter);
+            int left = UiTheme.ScaleLogical(this, 22);
+            TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(left, 0, Width - left, Height), pillColor, CellText);
         }
     }
 
@@ -1877,18 +1843,18 @@ internal sealed class WindowRescuePanel : UserControl
             e.Graphics.Clear(parent);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             var bounds = new RectangleF(0.5F, 0.5F, Width - 1.5F, Height - 1.5F);
-            using var path = UiTheme.RoundedRect(bounds, LogicalToDeviceUnits(8));
+            using var path = UiTheme.RoundedRect(bounds, UiTheme.ScaleLogical(this, 8));
             Color fillCol = recording ? UiTheme.Blend(UiTheme.Surface, UiTheme.Accent, 0.14F) : UiTheme.Surface;
             Color borderCol = recording || Focused ? UiTheme.Accent : hasUnappliedDraft ? UiTheme.Sky : UiTheme.Border;
             using (var fill = new SolidBrush(fillCol)) e.Graphics.FillPath(fill, path);
             using (var pen = new Pen(borderCol, recording ? 1.5F : 1F)) e.Graphics.DrawPath(pen, path);
 
             string display = recording
-                ? "请按下组合键… (Esc 取消)"
-                : string.IsNullOrEmpty(draftHotkey) ? "点击录制快捷键（当前未设置）" : draftHotkey;
+                ? "请按下组合键，Esc 取消"
+                : string.IsNullOrEmpty(draftHotkey) ? "点击录制快捷键" : draftHotkey;
             Color textCol = recording ? UiTheme.AccentHover : string.IsNullOrEmpty(draftHotkey) ? UiTheme.TextDim : UiTheme.Text;
             Font font = recording || string.IsNullOrEmpty(draftHotkey) ? UiTheme.Small : UiTheme.Mono;
-            var textRect = Rectangle.Inflate(ClientRectangle, -LogicalToDeviceUnits(10), 0);
+            var textRect = Rectangle.Inflate(ClientRectangle, -UiTheme.ScaleLogical(this, 10), 0);
             TextRenderer.DrawText(e.Graphics, display, font, textRect, textCol,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
         }

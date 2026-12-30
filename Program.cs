@@ -29,49 +29,12 @@ internal static class Program
             }
         }
         if (HasArg(args, "--self-test")) return Verification.Run();
-        var collectionRenderIndex = IndexOfArg(args, "--render-collection-preview");
-        if (collectionRenderIndex >= 0 && collectionRenderIndex + 1 < args.Length)
+        string[] previews = ["--render-preview", "--render-rescue-preview", "--render-drift-preview",
+            "--render-collection-preview", "--render-history-preview", "--render-tray-menu-preview", "--render-dialog-preview"];
+        foreach (var flag in previews)
         {
-            string outputPath = Path.GetFullPath(args[collectionRenderIndex + 1]);
-            try
-            {
-                var store = new LayoutStore();
-                using var dataLock = AcquireDataMutex(store.RootPath);
-                int sourceIndex = IndexOfArg(args, "--collection-source");
-                CollectionPreset preset;
-                if (sourceIndex >= 0 && sourceIndex + 1 < args.Length)
-                    preset = CollectionProjection.FromSaved(store.LoadAll().Single(layout => layout.Id == args[sourceIndex + 1]));
-                else
-                {
-                    var raw = HistoricalRecovery.FindFirstValidRecoveredPath(store.RootPath)
-                        ?? throw new FileNotFoundException("未找到可预览的合法历史网格记录。");
-                    preset = CollectionProjection.FromRecovered(raw);
-                }
-                CollectionDialog.ShowDialog(null, store, preset, outputPath);
-                return 0;
-            }
-            catch (Exception e)
-            {
-                try { File.WriteAllText(outputPath + ".error.txt", e.ToString()); } catch { }
-                return 1;
-            }
-        }
-        var historyRenderIndex = IndexOfArg(args, "--render-history-preview");
-        if (historyRenderIndex >= 0 && historyRenderIndex + 1 < args.Length)
-        {
-            string outputPath = Path.GetFullPath(args[historyRenderIndex + 1]);
-            try
-            {
-                var store = new LayoutStore();
-                using var dataLock = AcquireDataMutex(store.RootPath);
-                HistoricalRecovery.ShowDialog(null, store, outputPath);
-                return 0;
-            }
-            catch (Exception e)
-            {
-                try { File.WriteAllText(outputPath + ".error.txt", e.ToString()); } catch { }
-                return 1;
-            }
+            int index = IndexOfArg(args, flag);
+            if (index >= 0) return index + 1 < args.Length ? RenderPreview(args, flag, Path.GetFullPath(args[index + 1])) : 1;
         }
         if (HasArg(args, "--diagnose") || HasArg(args, "--verify-restore"))
         {
@@ -110,63 +73,6 @@ internal static class Program
                 return 1;
             }
         }
-        var mainRenderIndex = IndexOfArg(args, "--render-preview");
-        if (mainRenderIndex >= 0 && mainRenderIndex + 1 < args.Length)
-        {
-            string outputPath = Path.GetFullPath(args[mainRenderIndex + 1]);
-            try
-            {
-                float scale = ParsePreviewScale(args);
-                UiTheme.SetPreviewScaleForRender(scale);
-                var store = new LayoutStore();
-                using var dataLock = AcquireDataMutex(store.RootPath);
-                Application.Run(new MainForm(outputPath, previewScale: scale));
-                return 0;
-            }
-            catch (Exception e)
-            {
-                try { File.WriteAllText(outputPath + ".error.txt", e.ToString()); } catch { }
-                return 1;
-            }
-        }
-        var rescueRenderIndex = IndexOfArg(args, "--render-rescue-preview");
-        if (rescueRenderIndex >= 0 && rescueRenderIndex + 1 < args.Length)
-        {
-            string outputPath = Path.GetFullPath(args[rescueRenderIndex + 1]);
-            try
-            {
-                float scale = ParsePreviewScale(args);
-                UiTheme.SetPreviewScaleForRender(scale);
-                var store = new LayoutStore();
-                using var dataLock = AcquireDataMutex(store.RootPath);
-                Application.Run(new MainForm(outputPath, startOnRescueTab: true, initialRescueSubTab: 1, previewScale: scale));
-                return 0;
-            }
-            catch (Exception e)
-            {
-                try { File.WriteAllText(outputPath + ".error.txt", e.ToString()); } catch { }
-                return 1;
-            }
-        }
-        var driftRenderIndex = IndexOfArg(args, "--render-drift-preview");
-        if (driftRenderIndex >= 0 && driftRenderIndex + 1 < args.Length)
-        {
-            string outputPath = Path.GetFullPath(args[driftRenderIndex + 1]);
-            try
-            {
-                float scale = ParsePreviewScale(args);
-                UiTheme.SetPreviewScaleForRender(scale);
-                var store = new LayoutStore();
-                using var dataLock = AcquireDataMutex(store.RootPath);
-                Application.Run(new MainForm(outputPath, startOnRescueTab: true, initialRescueSubTab: 0, previewScale: scale));
-                return 0;
-            }
-            catch (Exception e)
-            {
-                try { File.WriteAllText(outputPath + ".error.txt", e.ToString()); } catch { }
-                return 1;
-            }
-        }
         using var mutex = new Mutex(true, MainMutexName, out var created);
         if (!created)
         {
@@ -175,12 +81,12 @@ internal static class Program
                 try { using var request = EventWaitHandle.OpenExisting(OpenEventName); request.Set(); }
                 catch (WaitHandleCannotBeOpenedException)
                 {
-                    MessageBox.Show("桌面布局保险箱已在运行，可从任务栏通知区域打开。", "桌面布局保险箱", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    VaultDialog.Show(null, "桌面布局保险箱已在运行，可从任务栏通知区域打开。", "桌面布局保险箱");
                 }
             }
             return 0;
         }
-        Application.ThreadException += (_, e) => MessageBox.Show(e.Exception.Message, "操作未完成", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        Application.ThreadException += (_, e) => VaultDialog.Show(null, e.Exception.Message, "操作未完成", DialogKind.Warning);
         try
         {
             using var openRequest = new EventWaitHandle(false, EventResetMode.AutoReset, OpenEventName);
@@ -209,7 +115,93 @@ internal static class Program
             }
             return 0;
         }
-        catch (Exception e) { MessageBox.Show(e.Message, "桌面布局保险箱", MessageBoxButtons.OK, MessageBoxIcon.Error); return 1; }
+        catch (Exception e) { VaultDialog.Show(null, e.Message, "桌面布局保险箱", DialogKind.Error); return 1; }
+    }
+
+    private static int RenderPreview(string[] args, string flag, string path)
+    {
+        string? home = Environment.GetEnvironmentVariable("DESKTOP_LAYOUT_VAULT_HOME");
+        DirectoryInfo? isolated = null;
+        try
+        {
+            float scale = ParsePreviewScale(args);
+            UiTheme.SetPreviewScaleForRender(scale);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            switch (flag)
+            {
+                case "--render-tray-menu-preview":
+                    using (var menu = new TrayPopupMenu())
+                    {
+                        menu.UpdateStatus(12, 2, 1, "Ctrl + Alt + R", false);
+                        menu.SetHighlight(VaultCommand.Restore);
+                        menu.SavePreviewPng(path);
+                        Report(menu, new { menu.StatusText, menu.CanUndo, menu.RescueShortcut, Highlighted = menu.Highlighted?.ToString() });
+                    }
+                    break;
+                case "--render-dialog-preview":
+                    using (var dialog = VaultDialog.CreatePreview())
+                    {
+                        dialog.PrepareOfflinePreview();
+                        dialog.Show();
+                        dialog.SavePreviewPng(path);
+                        Report(dialog, new { Title = dialog.Text, dialog.CaptionHeight });
+                    }
+                    break;
+                case "--render-history-preview":
+                    HistoricalRecovery.RenderPreview(path);
+                    break;
+                case "--render-collection-preview":
+                    int index = IndexOfArg(args, "--collection-source");
+                    CollectionPreset? preset = null;
+                    if (index >= 0)
+                    {
+                        if (string.IsNullOrWhiteSpace(home) || index + 1 >= args.Length)
+                            throw new ArgumentException("预览指定布局需要设置隔离数据目录和布局 ID。");
+                        var store = new LayoutStore();
+                        using var dataLock = AcquireDataMutex(store.RootPath);
+                        preset = CollectionProjection.FromSaved(store.LoadAll().Single(layout => layout.Id == args[index + 1]));
+                    }
+                    CollectionDialog.RenderPreview(path, preset);
+                    break;
+                default:
+                    // Even an invocation without a configured home must never use the live data store.
+                    isolated = Directory.CreateTempSubdirectory("dlv-render-");
+                    Environment.SetEnvironmentVariable("DESKTOP_LAYOUT_VAULT_HOME", isolated.FullName);
+                    int tab = flag == "--render-rescue-preview" ? 1 : 0;
+                    int subTab = IndexOfArg(args, "--rescue-subtab");
+                    if (subTab >= 0 && subTab + 1 < args.Length && int.TryParse(args[subTab + 1], out int requested))
+                        tab = Math.Clamp(requested, 0, 3);
+                    using (var window = new MainForm(isRenderPreview: true, startOnRescueTab: flag != "--render-preview", initialRescueSubTab: tab))
+                        window.RenderAndExit(path);
+                    break;
+            }
+            return Environment.ExitCode;
+        }
+        catch (Exception e)
+        {
+            try { File.WriteAllText(path + ".error.txt", e.ToString()); } catch { }
+            return 1;
+        }
+        finally
+        {
+            if (isolated is not null)
+            {
+                Environment.SetEnvironmentVariable("DESKTOP_LAYOUT_VAULT_HOME", home);
+                isolated.Delete(recursive: true);
+            }
+        }
+
+        void Report(ChromeForm window, object details)
+        {
+            var report = new
+            {
+                Success = true, Size = new { window.Width, window.Height }, window.DeviceDpi,
+                UiTheme.PreviewScale, window.CornerRadius, Rounded = window.Region != null,
+                RealWindowsTouched = false, Theme = "dark", Details = details
+            };
+            File.WriteAllText(Path.ChangeExtension(path, ".json"),
+                JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
+        }
     }
 
     private static int ExitRunningInstance()
@@ -281,7 +273,7 @@ internal static class Program
     {
         int idx = IndexOfArg(args, "--preview-scale");
         if (idx >= 0 && idx + 1 < args.Length
-            && float.TryParse(args[idx + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float parsed))
+            && float.TryParse(args[idx + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float parsed) && float.IsFinite(parsed))
         {
             return Math.Clamp(parsed, 1.0F, 2.5F);
         }

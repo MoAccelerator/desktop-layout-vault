@@ -11,22 +11,22 @@ namespace DesktopLayoutVault;
 /// </summary>
 internal static class UiTheme
 {
-    public static readonly Color Background = Color.FromArgb(0x0E, 0x13, 0x1A);
-    public static readonly Color Canvas = Color.FromArgb(0x0A, 0x0F, 0x15);
-    public static readonly Color Card = Color.FromArgb(0x15, 0x1C, 0x26);
-    public static readonly Color Surface = Color.FromArgb(0x1C, 0x25, 0x33);
-    public static readonly Color SurfaceHover = Color.FromArgb(0x24, 0x30, 0x42);
-    public static readonly Color Border = Color.FromArgb(0x28, 0x35, 0x48);
-    public static readonly Color Accent = Color.FromArgb(0x2D, 0xD4, 0xBF);
-    public static readonly Color AccentHover = Color.FromArgb(0x5E, 0xEA, 0xD4);
-    public static readonly Color AccentPress = Color.FromArgb(0x14, 0xB8, 0xA6);
-    public static readonly Color Violet = Color.FromArgb(0xA7, 0x8B, 0xFA);
-    public static readonly Color Amber = Color.FromArgb(0xFB, 0xBF, 0x24);
-    public static readonly Color Danger = Color.FromArgb(0xF8, 0x71, 0x71);
-    public static readonly Color Sky = Color.FromArgb(0x38, 0xBD, 0xF8);
-    public static readonly Color Text = Color.FromArgb(0xEC, 0xF4, 0xF8);
-    public static readonly Color TextMuted = Color.FromArgb(0x94, 0xA3, 0xB8);
-    public static readonly Color TextDim = Color.FromArgb(0x64, 0x74, 0x8B);
+    public static readonly Color Background = Color.FromArgb(13, 17, 23);
+    public static readonly Color Canvas = Color.FromArgb(9, 13, 19);
+    public static readonly Color Card = Color.FromArgb(21, 28, 37);
+    public static readonly Color Surface = Color.FromArgb(30, 40, 53);
+    public static readonly Color SurfaceHover = Color.FromArgb(42, 57, 73);
+    public static readonly Color Border = Color.FromArgb(48, 63, 78);
+    public static readonly Color Accent = Color.FromArgb(69, 225, 203);
+    public static readonly Color AccentHover = Color.FromArgb(127, 240, 220);
+    public static readonly Color AccentPress = Color.FromArgb(41, 190, 169);
+    public static readonly Color Violet = Color.FromArgb(182, 158, 253);
+    public static readonly Color Amber = Color.FromArgb(255, 195, 104);
+    public static readonly Color Danger = Color.FromArgb(255, 127, 140);
+    public static readonly Color Sky = Color.FromArgb(104, 199, 251);
+    public static readonly Color Text = Color.FromArgb(235, 243, 249);
+    public static readonly Color TextMuted = Color.FromArgb(175, 190, 207);
+    public static readonly Color TextDim = Color.FromArgb(137, 157, 178);
 
     private const string Family = "Microsoft YaHei UI";
     private static readonly Dictionary<string, Font> Fonts = new(StringComparer.Ordinal);
@@ -111,6 +111,68 @@ internal static class UiTheme
         return path;
     }
 
+    internal static void DrawCommandIcon(Graphics g, VaultCommand command, int x, int y, float size, Color color)
+    {
+        if (size < 1) return;
+        var state = g.Save();
+        g.TranslateTransform(x - size / 2F, y - size / 2F);
+        g.ScaleTransform(size / 20F, size / 20F);
+        using var pen = new Pen(color, 1.6F) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        void Line(int x1, int y1, int x2, int y2) => g.DrawLine(pen, x1, y1, x2, y2);
+        void Box(int left, int top, int w, int h)
+        {
+            using var path = UiTheme.RoundedRect(new Rectangle(left, top, w, h), 1.8F);
+            g.DrawPath(pen, path);
+        }
+        switch (command)
+        {
+            case VaultCommand.Open:
+                Box(2, 3, 16, 11);
+                Line(10, 14, 10, 17); Line(6, 17, 14, 17);
+                break;
+            case VaultCommand.Guard:
+                using (var shield = new GraphicsPath())
+                {
+                    shield.AddLines(new Point[] { new(3, 5), new(10, 2), new(17, 5) });
+                    shield.AddBezier(17, 5, 17, 12, 16, 15, 10, 18);
+                    shield.AddBezier(10, 18, 4, 15, 3, 12, 3, 5);
+                    g.DrawPath(pen, shield);
+                }
+                Line(7, 10, 9, 12); Line(9, 12, 13, 8);
+                break;
+            case VaultCommand.Capture:
+                Line(2, 7, 2, 3); Line(2, 3, 6, 3); Line(14, 3, 18, 3); Line(18, 3, 18, 7);
+                Line(2, 13, 2, 17); Line(2, 17, 6, 17); Line(14, 17, 18, 17); Line(18, 17, 18, 13);
+                Box(6, 7, 8, 6);
+                break;
+            case VaultCommand.Restore:
+                g.DrawEllipse(pen, 4, 4, 12, 12);
+                Line(10, 2, 10, 6); Line(10, 14, 10, 18); Line(2, 10, 6, 10); Line(14, 10, 18, 10);
+                break;
+            case VaultCommand.Undo:
+                Line(3, 8, 7, 4); Line(3, 8, 7, 12); Line(3, 8, 13, 8);
+                g.DrawArc(pen, 9, 8, 8, 8, -90, 180); Line(13, 16, 9, 16);
+                break;
+            case VaultCommand.Rescue:
+                g.DrawEllipse(pen, 2, 2, 16, 16);
+                g.DrawEllipse(pen, 6, 6, 8, 8);
+                Line(4, 4, 7, 7); Line(13, 13, 16, 16); Line(4, 16, 7, 13); Line(13, 7, 16, 4);
+                break;
+            case VaultCommand.Save:
+                Box(3, 3, 14, 14); Box(6, 11, 8, 6);
+                Line(7, 3, 7, 7); Line(7, 7, 13, 7); Line(13, 7, 13, 3);
+                break;
+            case VaultCommand.DefaultLayout:
+                Box(2, 3, 16, 14); Line(9, 3, 9, 17); Line(9, 10, 18, 10);
+                break;
+            case VaultCommand.Exit:
+                g.DrawArc(pen, 3, 3, 14, 14, -50, 280);
+                Line(10, 2, 10, 10);
+                break;
+        }
+        g.Restore(state);
+    }
+
     public static void StyleForm(Form form)
     {
         form.BackColor = Background;
@@ -129,11 +191,17 @@ internal static class UiTheme
             int enabled = 1;
             if (DwmSetWindowAttribute(handle, 20, ref enabled, sizeof(int)) != 0)
                 DwmSetWindowAttribute(handle, 19, ref enabled, sizeof(int));
-            // Windows 11 caption and border tint; ignored by older builds.
-            int caption = ColorTranslator.ToWin32(Background);
-            DwmSetWindowAttribute(handle, 35, ref caption, sizeof(int));
-            int border = ColorTranslator.ToWin32(Border);
-            DwmSetWindowAttribute(handle, 34, ref border, sizeof(int));
+            if (Environment.OSVersion.Version.Build >= 22000)
+            {
+                int round = 2, noBorder = -2; // DWMWCP_ROUND, DWMWA_COLOR_NONE
+                DwmSetWindowAttribute(handle, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, ref round, sizeof(int));
+                DwmSetWindowAttribute(handle, 34 /* DWMWA_BORDER_COLOR */, ref noBorder, sizeof(int));
+            }
+            else
+            {
+                int disabled = 1; // No system frame or glass margins behind the client-drawn border.
+                DwmSetWindowAttribute(handle, 2 /* DWMWA_NCRENDERING_POLICY */, ref disabled, sizeof(int));
+            }
         }
         catch (DllNotFoundException) { }
         catch (EntryPointNotFoundException) { }
@@ -271,7 +339,7 @@ internal static class UiTheme
         return result == DialogResult.OK && text.Length > 0 ? text : null;
     }
 
-    private sealed class PromptForm : Form
+    internal sealed class PromptForm : ChromeForm
     {
         private readonly TextBox input;
         public string Value => input.Text;
@@ -279,21 +347,14 @@ internal static class UiTheme
         public PromptForm(string title, string label, string value, int maxLength, bool standalone)
         {
             SuspendLayout();
-            AutoScaleDimensions = new SizeF(96F, 96F);
-            AutoScaleMode = AutoScaleMode.Dpi;
-            StyleForm(this);
             Text = title;
-            Icon = AppIcon.Shared;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
             StartPosition = standalone ? FormStartPosition.CenterScreen : FormStartPosition.CenterParent;
-            MinimizeBox = MaximizeBox = false;
             ShowInTaskbar = standalone;
             TopMost = standalone;
-            ClientSize = new Size(470, 182);
-            Padding = new Padding(22, 18, 22, 16);
+            ClientSize = new Size(470, 220);
 
             // Qualified names: inside a Form, "Text" would otherwise bind to Form.Text.
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = UiTheme.Background };
+            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = UiTheme.Background, Padding = new Padding(22, 18, 22, 16) };
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -334,22 +395,26 @@ internal static class UiTheme
     private static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
 }
 
+internal enum VaultCommand { Open, Guard, Capture, Restore, Undo, Rescue, Save, DefaultLayout, Exit }
+
 internal enum ButtonKind { Primary, Secondary, Subtle, Danger, Warning }
 
 /// <summary>Owner-drawn rounded button with eased hover/press feedback; keeps Button semantics (DialogResult, keyboard, accessibility).</summary>
 internal sealed class VaultButton : Button
 {
     private readonly System.Windows.Forms.Timer animation = new() { Interval = 15 };
+    private readonly VaultCommand? icon;
     private ButtonKind kind;
     private float hover;
     private bool pointerInside;
     private bool pressed;
 
-    public VaultButton(string text, ButtonKind kind = ButtonKind.Secondary)
+    public VaultButton(string text, ButtonKind kind = ButtonKind.Secondary, VaultCommand? icon = null)
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
             | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
         this.kind = kind;
+        this.icon = icon;
         Text = text;
         FlatStyle = FlatStyle.Flat;
         FlatAppearance.BorderSize = 0;
@@ -359,7 +424,7 @@ internal sealed class VaultButton : Button
         AutoSize = true;
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
         MinimumSize = new Size(76, 34);
-        Padding = new Padding(14, 5, 14, 5);
+        Padding = new Padding(11, 5, 11, 5);
         Margin = new Padding(0, 0, 8, 0);
         animation.Tick += (_, _) =>
         {
@@ -380,11 +445,9 @@ internal sealed class VaultButton : Button
     public override Size GetPreferredSize(Size proposedSize)
     {
         var text = TextRenderer.MeasureText(Text, Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.SingleLine);
-        int width = text.Width + Padding.Horizontal + UiTheme.ScaleLogical(this, 4);
+        int width = text.Width + Padding.Horizontal + UiTheme.ScaleLogical(this, icon.HasValue ? 27 : 4);
         int height = text.Height + Padding.Vertical + UiTheme.ScaleLogical(this, 6);
-        int minW = (int)Math.Round(MinimumSize.Width * UiTheme.PreviewScale);
-        int minH = (int)Math.Round(MinimumSize.Height * UiTheme.PreviewScale);
-        return new Size(Math.Max(width, minW), Math.Max(height, minH));
+        return new Size(Math.Max(width, MinimumSize.Width), Math.Max(height, MinimumSize.Height));
     }
 
     protected override void OnMouseEnter(EventArgs e) { pointerInside = true; animation.Start(); base.OnMouseEnter(e); }
@@ -405,7 +468,8 @@ internal sealed class VaultButton : Button
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
         var (fill, border, text) = ResolveColors(parent);
         var bounds = new RectangleF(0.5F, 0.5F, Width - 1.5F, Height - 1.5F);
-        float radius = LogicalToDeviceUnits(8);
+        if (pressed) bounds = RectangleF.Inflate(bounds, -1, -1);
+        float radius = UiTheme.ScaleLogical(this, 8);
         using (var path = UiTheme.RoundedRect(bounds, radius))
         {
             if (fill.A > 0) { using var brush = new SolidBrush(fill); graphics.FillPath(brush, path); }
@@ -418,7 +482,18 @@ internal sealed class VaultButton : Button
             using var pen = new Pen(Color.FromArgb(170, kind is ButtonKind.Primary or ButtonKind.Warning ? UiTheme.Background : UiTheme.Accent), 1.2F) { DashStyle = DashStyle.Dot };
             graphics.DrawPath(pen, path);
         }
-        TextRenderer.DrawText(graphics, Text, Font, ClientRectangle, text,
+        var label = ClientRectangle;
+        if (icon.HasValue)
+        {
+            int offset = UiTheme.ScaleLogical(this, 23);
+            int side = UiTheme.ScaleLogical(this, 17);
+            int labelWidth = TextRenderer.MeasureText(Text, Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+            int x = (Width - offset - labelWidth + side) / 2;
+            UiTheme.DrawCommandIcon(graphics, icon.Value, x, Height / 2, side, text);
+            label.X += offset;
+            label.Width -= offset;
+        }
+        TextRenderer.DrawText(graphics, Text, Font, label, text,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 
@@ -500,7 +575,7 @@ internal sealed class ToggleSwitch : CheckBox
 
     protected override void OnCheckedChanged(EventArgs e)
     {
-        if (IsHandleCreated && Visible) animation.Start();
+        if (IsHandleCreated && Visible && FindForm()?.Opacity != 0) animation.Start();
         else position = Checked ? 1F : 0F;
         base.OnCheckedChanged(e);
         Invalidate();
@@ -588,19 +663,19 @@ internal class RoundedPanel : Panel
         graphics.Clear(parent);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
         var bounds = new RectangleF(0.5F, 0.5F, Width - 1.5F, Height - 1.5F);
-        using var path = UiTheme.RoundedRect(bounds, LogicalToDeviceUnits(radius));
+        using var path = UiTheme.RoundedRect(bounds, UiTheme.ScaleLogical(this, radius));
         using (var fill = new SolidBrush(BackColor)) graphics.FillPath(fill, path);
         if (stripe is { } accent)
         {
             var state = graphics.Save();
             graphics.SetClip(path);
             using var stripeBrush = new SolidBrush(accent);
-            graphics.FillRectangle(stripeBrush, 0, 0, LogicalToDeviceUnits(4), Height);
+            graphics.FillRectangle(stripeBrush, 0, 0, UiTheme.ScaleLogical(this, 4), Height);
             graphics.Restore(state);
         }
         if (borderColor.A > 0)
         {
-            using var pen = new Pen(borderColor);
+            using var pen = new Pen(Color.FromArgb(222, borderColor));
             graphics.DrawPath(pen, path);
         }
     }
@@ -626,7 +701,13 @@ internal sealed class DarkComboBox : ComboBox
         base.OnHandleCreated(e);
         // Windows 10 1809+ dark combo theme for the native parts; the frame is still overpainted below.
         UiTheme.SetNativeTheme(Handle, "DarkMode_CFD");
-        ItemHeight = LogicalToDeviceUnits(24);
+        ItemHeight = UiTheme.ScaleLogical(this, 24);
+    }
+
+    protected override void OnDpiChangedAfterParent(EventArgs e)
+    {
+        base.OnDpiChangedAfterParent(e);
+        ItemHeight = UiTheme.ScaleLogical(this, 24);
     }
 
     protected override void OnDrawItem(DrawItemEventArgs e)
@@ -638,7 +719,7 @@ internal sealed class DarkComboBox : ComboBox
         string text = e.Index >= 0 && e.Index < Items.Count
             ? (GetItemText(Items[e.Index]) ?? "")
             : edit && SelectedItem is not null ? (GetItemText(SelectedItem) ?? "") : "";
-        var bounds = new Rectangle(e.Bounds.X + LogicalToDeviceUnits(8), e.Bounds.Y, e.Bounds.Width - LogicalToDeviceUnits(10), e.Bounds.Height);
+        var bounds = new Rectangle(e.Bounds.X + UiTheme.ScaleLogical(this, 8), e.Bounds.Y, e.Bounds.Width - UiTheme.ScaleLogical(this, 10), e.Bounds.Height);
         TextRenderer.DrawText(e.Graphics, text, Font, bounds, Enabled ? UiTheme.Text : UiTheme.TextDim,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
     }
@@ -676,14 +757,14 @@ internal sealed class DarkComboBox : ComboBox
     private void PaintChrome(Graphics graphics)
     {
         graphics.SmoothingMode = SmoothingMode.None;
-        int arrowWidth = Math.Max(SystemInformation.VerticalScrollBarWidth + 2, LogicalToDeviceUnits(26));
+        int arrowWidth = Math.Max(SystemInformation.VerticalScrollBarWidth + 2, UiTheme.ScaleLogical(this, 26));
         var arrow = new Rectangle(Width - arrowWidth - 1, 1, arrowWidth, Height - 2);
         using (var fill = new SolidBrush(UiTheme.Surface)) graphics.FillRectangle(fill, arrow);
         // Cover the 2px native 3D/flat edge on every side, then draw the themed 1px frame.
         using (var edge = new Pen(UiTheme.Surface, 2F))
             graphics.DrawRectangle(edge, 1, 1, Width - 3, Height - 3);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        float cx = arrow.X + arrow.Width / 2F, cy = arrow.Y + arrow.Height / 2F, s = LogicalToDeviceUnits(4);
+        float cx = arrow.X + arrow.Width / 2F, cy = arrow.Y + arrow.Height / 2F, s = UiTheme.ScaleLogical(this, 4);
         using (var pen = new Pen(Enabled ? UiTheme.TextMuted : UiTheme.TextDim, 1.6F))
             graphics.DrawLines(pen, new[] { new PointF(cx - s, cy - s / 2), new PointF(cx, cy + s / 2), new PointF(cx + s, cy - s / 2) });
         graphics.SmoothingMode = SmoothingMode.None;
@@ -790,7 +871,7 @@ internal sealed class DarkTabs : UserControl
         public override Size GetPreferredSize(Size proposedSize)
         {
             var text = TextRenderer.MeasureText(Text, Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.SingleLine);
-            return new Size(text.Width + LogicalToDeviceUnits(8), text.Height + LogicalToDeviceUnits(14));
+            return new Size(text.Width + UiTheme.ScaleLogical(this, 8), text.Height + UiTheme.ScaleLogical(this, 14));
         }
 
         protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); Parent?.PerformLayout(); Invalidate(); }
@@ -802,14 +883,14 @@ internal sealed class DarkTabs : UserControl
         {
             Color parent = Parent?.BackColor ?? UiTheme.Card;
             e.Graphics.Clear(parent);
-            Color color = selectedTab ? UiTheme.Text : hot ? UiTheme.Blend(UiTheme.TextMuted, UiTheme.Text, 0.6F) : UiTheme.TextMuted;
-            var textBounds = new Rectangle(0, 0, Width, Height - LogicalToDeviceUnits(4));
+            Color color = selectedTab ? UiTheme.AccentHover : hot ? UiTheme.Blend(UiTheme.TextMuted, UiTheme.Text, 0.6F) : UiTheme.TextMuted;
+            var textBounds = new Rectangle(0, 0, Width, Height - UiTheme.ScaleLogical(this, 4));
             TextRenderer.DrawText(e.Graphics, Text, Font, textBounds, color,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
             if (selectedTab || hot)
             {
                 using var brush = new SolidBrush(selectedTab ? UiTheme.Accent : UiTheme.Border);
-                e.Graphics.FillRectangle(brush, LogicalToDeviceUnits(2), Height - LogicalToDeviceUnits(3), Width - LogicalToDeviceUnits(4), LogicalToDeviceUnits(2));
+                e.Graphics.FillRectangle(brush, UiTheme.ScaleLogical(this, 2), Height - UiTheme.ScaleLogical(this, 3), Width - UiTheme.ScaleLogical(this, 4), UiTheme.ScaleLogical(this, 2));
             }
             if (Focused && ShowFocusCues)
             {
@@ -881,66 +962,6 @@ internal sealed class ActivityBar : Control
     }
 }
 
-/// <summary>Dark menu renderer for the notification-area context menu.</summary>
-internal sealed class DarkToolStripRenderer : ToolStripProfessionalRenderer
-{
-    public DarkToolStripRenderer() : base(new DarkColorTable()) { RoundedEdges = false; }
-
-    protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
-    {
-        using var brush = new SolidBrush(UiTheme.Card);
-        e.Graphics.FillRectangle(brush, e.AffectedBounds);
-    }
-
-    protected override void OnRenderImageMargin(ToolStripRenderEventArgs e)
-    {
-        using var brush = new SolidBrush(UiTheme.Card);
-        e.Graphics.FillRectangle(brush, e.AffectedBounds);
-    }
-
-    protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
-    {
-        using var pen = new Pen(UiTheme.Border);
-        e.Graphics.DrawRectangle(pen, 0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);
-    }
-
-    protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
-    {
-        if (!e.Item.Selected || !e.Item.Enabled) return;
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        var bounds = new RectangleF(4, 1, e.Item.Width - 8, e.Item.Height - 2);
-        using var path = UiTheme.RoundedRect(bounds, 6);
-        using var brush = new SolidBrush(UiTheme.Blend(UiTheme.Card, UiTheme.Accent, 0.22F));
-        e.Graphics.FillPath(brush, path);
-    }
-
-    protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
-    {
-        e.TextColor = !e.Item.Enabled ? UiTheme.TextDim : e.Item.Selected ? UiTheme.AccentHover : UiTheme.Text;
-        base.OnRenderItemText(e);
-    }
-
-    protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
-    {
-        int y = e.Item.Height / 2;
-        using var pen = new Pen(UiTheme.Border);
-        e.Graphics.DrawLine(pen, 10, y, e.Item.Width - 10, y);
-    }
-
-    private sealed class DarkColorTable : ProfessionalColorTable
-    {
-        public override Color MenuBorder => UiTheme.Border;
-        public override Color MenuItemBorder => Color.Transparent;
-        public override Color MenuItemSelected => UiTheme.Blend(UiTheme.Card, UiTheme.Accent, 0.22F);
-        public override Color ToolStripDropDownBackground => UiTheme.Card;
-        public override Color ImageMarginGradientBegin => UiTheme.Card;
-        public override Color ImageMarginGradientMiddle => UiTheme.Card;
-        public override Color ImageMarginGradientEnd => UiTheme.Card;
-        public override Color SeparatorDark => UiTheme.Border;
-        public override Color SeparatorLight => UiTheme.Border;
-    }
-}
-
 internal enum DialogKind { Info, Success, Warning, Error, Question }
 
 /// <summary>Dark replacement for MessageBox, so every prompt matches the application theme.</summary>
@@ -953,28 +974,31 @@ internal static class VaultDialog
         return owner is null ? form.ShowDialog() : form.ShowDialog(owner);
     }
 
-    private sealed class MessageForm : Form
+    internal static ChromeForm CreatePreview() =>
+        new MessageForm("即将恢复「双屏工作区」中的 42 个图标。\n\n恢复前会自动备份当前布局，之后可以随时撤回。",
+            "恢复桌面图标布局", DialogKind.Question, MessageBoxButtons.YesNo, false, false);
+
+    private sealed class MessageForm : ChromeForm
     {
         public MessageForm(string text, string caption, DialogKind kind, MessageBoxButtons buttons, bool defaultSecond, bool standalone)
         {
             SuspendLayout();
-            AutoScaleDimensions = new SizeF(96F, 96F);
-            AutoScaleMode = AutoScaleMode.Dpi;
-            UiTheme.StyleForm(this);
             Text = caption;
-            Icon = AppIcon.Shared;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
             StartPosition = standalone ? FormStartPosition.CenterScreen : FormStartPosition.CenterParent;
             ShowInTaskbar = standalone;
             TopMost = standalone;
-            MinimizeBox = MaximizeBox = false;
             AutoSize = true;
             AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            Padding = new Padding(22, 20, 22, 16);
+            MinimumSize = new Size(410, 0);
 
-            var root = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, RowCount = 2, BackColor = UiTheme.Background, Margin = Padding.Empty };
+            var root = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 2, RowCount = 2, BackColor = UiTheme.Background,
+                Padding = new Padding(24, 24, 24, 20), Margin = Padding.Empty
+            };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             root.Controls.Add(new GlyphBadge(kind) { Margin = new Padding(0, 2, 16, 0) }, 0, 0);
             var message = UiTheme.MakeLabel(text, UiTheme.Body, UiTheme.Text);
             message.MaximumSize = new Size(480, 0);
@@ -991,7 +1015,6 @@ internal static class VaultDialog
                     actions.Controls.AddRange([first, second]);
                     AcceptButton = defaultSecond ? second : first;
                     CancelButton = second;
-                    ActiveControl = defaultSecond ? second : first;
                     break;
                 case MessageBoxButtons.OKCancel:
                     first = new VaultButton("确定", ButtonKind.Primary) { DialogResult = DialogResult.OK, Margin = Padding.Empty };
@@ -999,19 +1022,18 @@ internal static class VaultDialog
                     actions.Controls.AddRange([first, second]);
                     AcceptButton = defaultSecond ? second : first;
                     CancelButton = second;
-                    ActiveControl = defaultSecond ? second : first;
                     break;
                 default:
                     first = new VaultButton("确定", ButtonKind.Primary) { DialogResult = DialogResult.OK, Margin = Padding.Empty, MinimumSize = new Size(96, 34) };
                     actions.Controls.Add(first);
                     AcceptButton = first;
                     CancelButton = first;
-                    ActiveControl = first;
                     break;
             }
             root.Controls.Add(actions, 0, 1);
             root.SetColumnSpan(actions, 2);
             Controls.Add(root);
+            ActiveControl = (Control?)AcceptButton;
             ResumeLayout(false);
             PerformLayout();
         }
@@ -1025,7 +1047,7 @@ internal static class VaultDialog
         {
             this.kind = kind;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
-            Size = new Size(38, 38);
+            Size = new Size(44, 44);
         }
 
         protected override void OnPaint(PaintEventArgs e)
