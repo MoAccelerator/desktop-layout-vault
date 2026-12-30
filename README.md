@@ -2,15 +2,28 @@
 
 Windows 桌面图标位置保存、恢复、外屏收纳、**异常窗口自动召回**与**窗口防漂移（保留窗口位置与大小）**一体工具。单屏、双屏及其他多屏组合可各自保存多份独立桌面图标布局与窗口位置基线，同时在显示器息屏唤醒、DP 瞬断重连、分辨率/工作区变化或远程桌面切换后，自动修复 `-32000` 隐形死锁、屏外失踪、浏览器扁条塌陷，并将发生整体偏移的窗口精准归位至原位置与原大小。无需管理员权限，支持免安装便携运行或安装到当前用户目录常驻托盘。
 
-基于 **.NET 9 Windows Forms**。v1.6.0 为主窗、对话框和托盘菜单统一使用深色赛博青主题。可拖动标题栏移动窗口，双击可缩放窗口的标题栏切换最大化与还原。最大化遵循所在显示器的任务栏位置，跨屏时按 Per-Monitor V2 重新适配。
+采用全新重构的原生深色赛博青（Dark Cyber-Teal）无边框圆角界面与视觉完全统一的自定义深色圆角托盘菜单，支持 Windows 10 / Windows 11 双路径圆角与 Per-Monitor V2 高分屏缩放；内嵌 32×32 窗口图标与按系统小图标尺寸锐利解码的通知区域图标，基于 **.NET 9 Windows Forms，零第三方依赖、零 WPF 依赖**。
 
-双击托盘图标可打开主窗。右键菜单显示已记忆、漂移和异常窗口数，可用 ↑ / ↓ 选择命令、Enter 执行、Esc 关闭。没有可用记录时，“撤回上次窗口归位”会自动禁用。
-
-## 旧版界面参考（v1.6.0 可用文末命令离线预览）
+## 界面预览
 
 | 桌面图标布局与蓝图预览 | 窗口防漂移与命名预设 | 异常窗口监测与召回 |
 | :---: | :---: | :---: |
 | ![桌面图标布局](docs/images/main-100.png) | ![窗口防漂移与预设](docs/images/drift-100.png) | ![异常窗口监测](docs/images/rescue-100.png) |
+
+| 自定义深色圆角托盘菜单 | 无边框圆角确认弹窗 |
+| :---: | :---: |
+| ![自定义深色圆角托盘菜单](docs/images/tray-100.png) | ![无边框圆角确认弹窗](docs/images/dialog-100.png) |
+
+| 外屏图标收纳弹窗 | 双屏历史记录核验弹窗 |
+| :---: | :---: |
+| ![外屏图标收纳弹窗](docs/images/collection-100.png) | ![双屏历史记录核验弹窗](docs/images/history-100.png) |
+
+## v1.6.0 全新深色赛博青 GUI 与圆角托盘菜单重构
+
+- **统一无边框圆角深色外壳（Windows 10 / 11 双路径）**：主窗体与全部对话框/二级弹窗（`VaultDialog`、`PromptForm`、`CollectionDialog`、`HistoricalRecovery`）统一迁移至 `ChromeForm` 无边框深色标题栏，配备自绘矢量窗口按钮（原生 `UIAutomationCore.dll` COM 无障碍支持）、标题栏拖拽/双击与最大化拖拉还原、8 方向边缘/四角缩放，以及按当前显示器工作区计算的多屏/负坐标不遮挡任务栏最大化；Windows 11 启用原生 DWM 硬件抗锯齿圆角与阴影，Windows 10 采用精确 GDI 圆角 Region、对称 1px 抗锯齿描边与阴影，拦截非客户区灰白边覆绘并在状态切换及销毁时严格释放旧 Region 零 GDI 泄漏。
+- **主题 100% 统一的自定义深色圆角托盘菜单**：全新自绘 `TrayPopupMenu` 彻底告别默认直角白边系统菜单，集成实时守护状态头（已记忆/漂移/异常计数、热键冲突及息屏锁屏提示）、圆角悬停高亮胶囊、矢量图标、清晰禁用态与键盘导航（`↑` / `↓` / `Enter` / `Esc`）；内置多屏工作区安全定位、`WS_EX_TOOLWINDOW` 隐藏于 `Alt+Tab`、模态窗防冲突保护与前台锁兜底自动收起。
+- **现代视觉层级与 Per-Monitor V2 高分屏优化**：重构主工作区、4 个窗口守护子页与收纳/历史弹窗的分层卡片、状态分色与等宽坐标排布，支持 100% / 125% / 150% / 200% 系统 DPI 真实缩放以及多屏混合 DPI 按屏字体缓存同步。
+- **纯 WinForms 零 WPF 依赖轻量发行**：所有 UIA 无障碍与无边框能力均基于系统内置原生接口实现，单文件发行包零 WPF 托管/原生库、冷启动零临时 DLL 解压；全部核心业务与 v1.5.1 低功耗/防卡死架构 100% 保持原样。
 
 ## v1.5.1 稳定性与低功耗架构升级
 
@@ -21,7 +34,7 @@ Windows 桌面图标位置保存、恢复、外屏收纳、**异常窗口自动�
 
 ## 快速开始
 
-从 [GitHub Releases](https://github.com/MoAccelerator/desktop-layout-vault/releases) 下载对应版本的 Windows x64 压缩包，解压后，直接运行 `DesktopLayoutVault.exe` 即可便携使用（已包含完整 .NET 运行时，免安装依赖）。
+从 [GitHub Releases](https://github.com/MoAccelerator/desktop-layout-vault/releases) 下载 `DesktopLayoutVault-1.6.0-win-x64.zip` 解压后，直接运行 `DesktopLayoutVault.exe` 即可便携使用（已包含完整 .NET 运行时，免安装依赖）。
 
 若需固定路径安装与开机托盘自启，可在解压目录运行 `install.ps1`（将程序安装到 `%LOCALAPPDATA%\Programs\DesktopLayoutVault\DesktopLayoutVault.exe`，与数据目录分离；升级重装时脚本会自动请求正在运行的旧托盘实例平滑退出后再覆盖，并保护桌面上非本程序的同名快捷方式不被误改；也可传 `-NoAutoStart` 或 `-NoLaunch` 按需控制）。
 
@@ -44,7 +57,7 @@ Windows 桌面图标位置保存、恢复、外屏收纳、**异常窗口自动�
   - 息屏期间系统触发的 `WM_DISPLAYCHANGE` 绝不提前解除冻结；显式唤醒/解锁后额外保持 **10 秒冷却冻结窗口**，彻底防止 Windows 息屏掉屏后把“被系统挤乱的错误坐标”覆盖成基线；若用户在 10 秒冻结期内主动拖拽窗口（`MOVESIZEEND`），会即时固定该窗口跳过后续 4.0s/7.5s 巡检拉回并在解冻后自动提交新基线。
 - **冷启动自动基线 + 统一锁定开关**：
   - 启动及窗口激活稳定 5.0 秒后自动将正常可见窗口纳入当前拓扑基线（按真实显示器有效 DPI 区分拓扑，防止 100%↔150% 缩放错用旧像素尺寸），也可随时手动点击“记录当前窗口位置”；
-  - 提供统一的 **“锁定基线”** 开关：开启后暂停自动学习日常拖动并在唤醒时按基线还原（手动“记录当前窗口位置”或“更新选中基线”仍可生效）。
+  - 提供统一的 **“锁定基线”** 开关（旁附“唤醒时还原手动改动”提示）：开启后暂停自动学习日常拖动并在唤醒时按基线还原（手动“记录当前窗口位置”或“更新选中基线”仍可生效）。
 - **确定性三阶段 1 对 1 匹配与跨状态无抢焦点恢复**：
   - 按 `Pass 1 (句柄+PID+类名)` → `Pass 2 (唯一 进程+类名+标题)` → `Pass 3 (全量与剩余均唯一的 进程+类名)` 依次 1 对 1 匹配，重启后仍可精准识别，且多开同进程同类名歧义窗口绝不交叉串窗；Layer 1 异常召回优先直达 Layer 2 基线坐标且跳过二次移动。
   - **普通窗口**：后台/自动归位严格使用 `SW_SHOWNOACTIVATE` + `SWP_NOACTIVATE` 防抢焦点；跨 DPI 移动若首次回读偏差 `> 4px` 自动执行最多 1 次补偿 `SetWindowPos`，最终回读仍超标明确报 `VerificationFailed`。
@@ -111,8 +124,6 @@ Windows 桌面图标位置保存、恢复、外屏收纳、**异常窗口自动�
 需要 **.NET 9 SDK**（Windows x64）：
 
 ```powershell
-dotnet build -c Release
-
 # 构建与打包压缩单文件发行包（自动读取 csproj 版本号，不含 PDB 与本地调试路径）
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
@@ -120,32 +131,24 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-以下 PowerShell 示例在单独的临时数据目录中运行自测和预览，保留指定输出目录中的图片和报告。请在 `bin\Release\net9.0-windows` 目录执行。
+命令行诊断与离线测试参数（均不区分大小写）：
 
 ```powershell
-$out = Join-Path $PWD 'previews'
-$original = $env:DESKTOP_LAYOUT_VAULT_HOME
-$homeDir = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ('dlv-preview-' + [guid]::NewGuid()))
-try {
-    $env:DESKTOP_LAYOUT_VAULT_HOME = $homeDir.FullName
-    dotnet .\DesktopLayoutVault.dll --self-test
-    foreach ($page in 'preview','drift-preview','rescue-preview','collection-preview','history-preview','tray-menu-preview','dialog-preview') {
-        dotnet .\DesktopLayoutVault.dll "--render-$page" (Join-Path $out "$page.png") --preview-scale 1.5
-    }
-} finally {
-    $env:DESKTOP_LAYOUT_VAULT_HOME = $original
-    Remove-Item -LiteralPath $homeDir.FullName -Recurse -Force
-}
+.\DesktopLayoutVault.exe --self-test
+.\DesktopLayoutVault.exe --diagnose
+.\DesktopLayoutVault.exe --verify-restore
+.\DesktopLayoutVault.exe --exit-running
+.\DesktopLayoutVault.exe --render-preview C:\Temp\main-100.png --preview-scale 1.0
+.\DesktopLayoutVault.exe --render-drift-preview C:\Temp\drift-100.png --preview-scale 1.0
+.\DesktopLayoutVault.exe --render-rescue-preview C:\Temp\rescue-100.png --preview-scale 1.0
+.\DesktopLayoutVault.exe --render-tray-menu-preview C:\Temp\tray-100.png --preview-scale 1.0
+.\DesktopLayoutVault.exe --render-dialog-preview C:\Temp\dialog-100.png --preview-scale 1.0
+.\DesktopLayoutVault.exe --render-collection-preview C:\Temp\collection-100.png --preview-scale 1.0
+.\DesktopLayoutVault.exe --render-history-preview C:\Temp\history-100.png --preview-scale 1.0
 ```
 
-- `--self-test` 包含 179 项原有回归测试和新增的窗体、缩放、菜单、GDI 资源及 PNG 圆角测试。报告默认保存在 `%TEMP%\DesktopLayoutVault-self-test-result.json`，可通过 `DESKTOP_LAYOUT_VAULT_TEST_REPORT` 指定其他路径。
-- 所有 `--render-*` 命令默认使用模拟数据。`--preview-scale` 支持 1 至 2.5，默认值为 1。主窗、守护页、托盘与对话框生成同名 `.json` 报告。历史网格和收纳预览保留 `.png.json` 的命名。
-- `--render-rescue-preview` 可加 `--rescue-subtab 0`、`1`、`2` 或 `3`，分别对应防漂移、异常监测、历史记录和守护设置。`--render-history-preview` 单独预览双屏历史网格。
-- `--render-collection-preview` 可用 `--collection-source <布局 ID>` 读取 `DESKTOP_LAYOUT_VAULT_HOME` 指定目录中的布局，目标桌面仍为模拟数据。
-
-以下命令面向真实桌面和运行实例，请与离线验证分开使用。
-
-- `--diagnose` 会读取当前桌面、保存快照并备份原始缓存。
+- `--self-test`：在独立临时目录与非切换独立测试桌面中执行全部 **223 项**离线回归自测（原 179 项桌面布局、外屏收纳、异常窗口恢复、窗口防漂移/预设/撤回与性能稳定性测试 + 新增 44 项无边框圆角窗体、125%/150%/200% 真实 DPI 缩放、Win10/Win11 双路径、自定义托盘菜单、原生 COM UIA 客户端及全程序集 P/Invoke 预链接校验），完成后自动清理 `%TEMP%` 临时工作目录，报告输出至 `%TEMP%\DesktopLayoutVault-self-test-result.json`（可用 `DESKTOP_LAYOUT_VAULT_TEST_REPORT` 指定路径）。
+- `--render-*`：全部 7 类预览命令默认自动创建并清理临时隔离数据目录，使用模拟数据与 `--preview-scale`（1.0–2.5）输出透明圆角 PNG 与 JSON 报告，绝不读取或修改真实桌面及数据目录；`--render-rescue-preview` 另支持 `--rescue-subtab 0..3` 指定子页。
 - `--verify-restore`：严格只读预检当前桌面恢复可行性，不移动桌面图标，也不修改数据目录。
 - `--exit-running`：通知正在运行的托盘实例在空闲时平滑退出（供升级脚本调用）。
 
