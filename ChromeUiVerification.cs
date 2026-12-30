@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using System.Windows.Automation;
 
 namespace DesktopLayoutVault;
 
@@ -23,16 +22,15 @@ internal static class ChromeUiVerification
             var handle = form.Handle;
             // A UIA client runs on an MTA thread. Pump only the isolated self-test
             // queue so Windows can marshal provider requests to the owning STA.
-            var client = Task.Run(() =>
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var worker = new Thread(() =>
             {
-                var root = AutomationElement.FromHandle(handle);
-                var items = root.FindAll(TreeScope.Children, Condition.TrueCondition).Cast<AutomationElement>()
-                    .Where(c => c.Current.ControlType == ControlType.Button).ToDictionary(c => c.Current.Name);
-                foreach (string name in new[] { "普通按钮", "最小化", "最大化", "关闭" })
-                    Require(items.TryGetValue(name, out var item) && item.TryGetCurrentPattern(InvokePattern.Pattern, out _),
-                        $"UIA 客户端无法调用 {name}");
-                ((InvokePattern)items["最大化"].GetCurrentPattern(InvokePattern.Pattern)).Invoke();
-            });
+                try { VerifyUiaButtons(handle); completion.SetResult(); }
+                catch (Exception e) { completion.SetException(e); }
+            }) { IsBackground = true, Name = "Caption UIA client" };
+            worker.SetApartmentState(ApartmentState.MTA);
+            worker.Start();
+            var client = completion.Task;
             long deadline = Environment.TickCount64 + 8000;
             while ((!client.IsCompleted || (client.IsCompletedSuccessfully && form.WindowState != FormWindowState.Maximized))
                 && Environment.TickCount64 < deadline)
@@ -251,6 +249,13 @@ internal static class ChromeUiVerification
                 Rectangle work = Screen.FromHandle(form.Handle).WorkingArea;
                 Require(work == area && work == form.Bounds, $"实际最大化偏差 {form.Left - work.Left},{form.Top - work.Top} 尺寸差 {form.Width - work.Width},{form.Height - work.Height}");
                 Require(NativeHit(1, mid) == ChromeForm.HTCAPTION, "最大化后仍可拖动左侧调整尺寸");
+                // WM_PRINT writes RGB without guaranteeing the destination alpha channel.
+                using var caption = new Bitmap(form.ClientSize.Width, form.CaptionHeight, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+                form.DrawToBitmap(caption, new Rectangle(Point.Empty, caption.Size));
+                int surface = UiTheme.Blend(UiTheme.Background, UiTheme.Card, .52F).ToArgb();
+                int left = caption.GetPixel(0, mid).ToArgb(), right = caption.GetPixel(caption.Width - 1, mid).ToArgb();
+                Require(left == surface && right == surface,
+                    $"最大化标题栏边缘色错误，左 {left:X8}，右 {right:X8}，预期 {surface:X8}");
                 SendMessage(form.Handle, 0xA3, ChromeForm.HTCAPTION, 0);
                 Require(GetActiveWindow() != form.Handle, "离线还原测试不应激活窗口");
                 Require(form.WindowState == FormWindowState.Normal && form.Region != null && form.Size == normalSize, $"实际还原状态 {form.WindowState}, 圆角 {form.Region != null}, 尺寸差 {form.Width-normalSize.Width},{form.Height-normalSize.Height}");
@@ -562,6 +567,110 @@ internal static class ChromeUiVerification
         }
     }
 
+    private static void VerifyUiaButtons(nint handle)
+    {
+        const int TreeScopeChildren = 2, BoundingRectanglePropertyId = 30001, ControlTypePropertyId = 30003, NamePropertyId = 30005;
+        const int ButtonControlTypeId = 50000, InvokePatternId = 10000;
+
+        // Keep the client RCWs on this MTA and release them before the STA destroys the HWND.
+        var references = new Stack<object>();
+        T Track<T>(T reference) where T : class
+        {
+            references.Push(reference);
+            return reference;
+        }
+        try
+        {
+            var client = Track((IUIAutomation)new CUIAutomation());
+            var root = Track(client.ElementFromHandle(handle));
+            var children = Track(root.FindAll(TreeScopeChildren, Track(client.CreateTrueCondition())));
+            var buttons = new Dictionary<string, IUIAutomationInvokePattern>();
+            for (int i = 0, count = children.GetLength(); i < count; i++)
+            {
+                var child = Track(children.GetElement(i));
+                if (child.GetCurrentPropertyValue(ControlTypePropertyId) is ButtonControlTypeId &&
+                    child.GetCurrentPropertyValue(NamePropertyId) is string name &&
+                    child.GetCurrentPattern(InvokePatternId) is IUIAutomationInvokePattern invoke)
+                {
+                    buttons.Add(name, Track(invoke));
+                    if (name is "最小化" or "最大化" or "关闭")
+                        Require(child.GetCurrentPropertyValue(BoundingRectanglePropertyId) is double[] { Length: 4 } rect &&
+                            rect[2] > 0 && rect[3] > 0, $"UIA 标题栏按钮 {name} 的边界无效");
+                }
+            }
+            foreach (string name in new[] { "普通按钮", "最小化", "最大化", "关闭" })
+                Require(buttons.ContainsKey(name), $"UIA 客户端无法调用 {name}");
+            buttons["最大化"].Invoke();
+        }
+        finally
+        {
+            foreach (var reference in references) Marshal.ReleaseComObject(reference);
+        }
+    }
+
+    // UIAutomationClient.h, in IUnknown vtable order. Unused methods reserve slots only.
+    [ComImport, Guid("ff48dba4-60ef-4201-aa87-54103eef594e")]
+    private class CUIAutomation { }
+
+    [ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUIAutomation
+    {
+        void CompareElements();
+        void CompareRuntimeIds();
+        void GetRootElement();
+        IUIAutomationElement ElementFromHandle(nint hwnd);
+        void ElementFromPoint();
+        void GetFocusedElement();
+        void GetRootElementBuildCache();
+        void ElementFromHandleBuildCache();
+        void ElementFromPointBuildCache();
+        void GetFocusedElementBuildCache();
+        void CreateTreeWalker();
+        void GetControlViewWalker();
+        void GetContentViewWalker();
+        void GetRawViewWalker();
+        void GetRawViewCondition();
+        void GetControlViewCondition();
+        void GetContentViewCondition();
+        void CreateCacheRequest();
+        IUIAutomationCondition CreateTrueCondition();
+    }
+
+    [ComImport, Guid("352ffba8-0973-437c-a61f-f64cafd81df9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUIAutomationCondition { }
+
+    [ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUIAutomationElement
+    {
+        void SetFocus();
+        void GetRuntimeId();
+        void FindFirst();
+        IUIAutomationElementArray FindAll(int scope, IUIAutomationCondition condition);
+        void FindFirstBuildCache();
+        void FindAllBuildCache();
+        void BuildUpdatedCache();
+        [return: MarshalAs(UnmanagedType.Struct)] object? GetCurrentPropertyValue(int propertyId);
+        void GetCurrentPropertyValueEx();
+        void GetCachedPropertyValue();
+        void GetCachedPropertyValueEx();
+        void GetCurrentPatternAs();
+        void GetCachedPatternAs();
+        [return: MarshalAs(UnmanagedType.IUnknown)] object? GetCurrentPattern(int patternId);
+    }
+
+    [ComImport, Guid("14314595-b4bc-4055-95f2-58f2e42c9855"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUIAutomationElementArray
+    {
+        int GetLength();
+        IUIAutomationElement GetElement(int index);
+    }
+
+    [ComImport, Guid("fb377fbe-8ea6-46d5-9c73-6499642d3059"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUIAutomationInvokePattern
+    {
+        void Invoke();
+    }
+
     private static void CheckLayout(Form form)
     {
         form.PerformLayout();
@@ -647,7 +756,9 @@ internal static class ChromeUiVerification
         [DllImport("user32.dll", SetLastError = true, ExactSpelling = true)]
         private static extern nint SetWindowsHookExW(int id, HookProc proc, nint module, uint thread);
         [DllImport("user32.dll")] private static extern nint CallNextHookEx(nint hook, int code, nint wParam, nint lParam);
-        [DllImport("user32.dll")] private static extern bool UnhookWindowsHookEx(nint hook);
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool UnhookWindowsHookEx(nint hook);
     }
 
     private sealed class DpiProbeForm : ChromeForm
@@ -673,7 +784,9 @@ internal static class ChromeUiVerification
         GetWindowLongPtr(form.Handle, index) : GetWindowLong32(form.Handle, index);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern nint GetWindowLongPtr(nint hwnd, int index);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong32(nint hwnd, int index);
-    [DllImport("user32.dll")] private static extern bool EnableWindow(nint hwnd, bool enable);
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnableWindow(nint hwnd, bool enable);
     [DllImport("user32.dll")] private static extern nint GetActiveWindow();
     private static uint GdiCount() => GetGuiResources(GetCurrentProcess(), 0);
     [DllImport("user32.dll")] private static extern nint SendMessage(nint hwnd, int msg, nint wParam, nint lParam);

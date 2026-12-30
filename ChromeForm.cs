@@ -1,8 +1,6 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
-using System.Windows.Automation;
-using System.Windows.Automation.Provider;
 
 namespace DesktopLayoutVault;
 
@@ -129,11 +127,11 @@ internal class ChromeForm : Form
     {
         switch (m.Msg)
         {
-            case WM_GETOBJECT when (int)m.LParam == AutomationInteropProvider.RootObjectId &&
-                ButtonCount > 0 && IsHandleCreated && !Disposing:
+            case WM_GETOBJECT when (int)m.LParam == RootObjectId &&
+                ButtonCount > 0 && IsHandleCreated && !Disposing && !IsDisposed:
                 // WinForms' default UIA fragment only enumerates real child HWNDs.
-                captionProvider ??= new CaptionProvider(this);
-                m.Result = AutomationInteropProvider.ReturnRawElementProvider(m.HWnd, m.WParam, m.LParam, captionProvider);
+                captionProvider ??= new CaptionProvider(this, m.HWnd);
+                m.Result = UiaReturnRawElementProvider(m.HWnd, m.WParam, m.LParam, captionProvider);
                 return;
             case WM_STYLECHANGING when resizable && (int)m.WParam == GWL_STYLE:
                 // WinForms rebuilds GWL_STYLE from CreateParams on first show and
@@ -209,6 +207,12 @@ internal class ChromeForm : Form
         }
         outline = default;
         RefreshChrome();
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        captionProvider = null;
+        base.OnHandleDestroyed(e);
     }
 
     protected override void OnLoad(EventArgs e)
@@ -423,71 +427,148 @@ internal class ChromeForm : Form
         }
     }
 
+    private const int RootObjectId = -25, AppendRuntimeId = 3;
+    private const int InvokePatternId = 10000, ButtonControlTypeId = 50000;
+    private const int ControlTypePropertyId = 30003, NamePropertyId = 30005, IsEnabledPropertyId = 30010,
+        IsControlElementPropertyId = 30016, IsContentElementPropertyId = 30017, IsOffscreenPropertyId = 30022;
+    private enum ProviderOptions { ServerSideProvider = 2 }
+    private enum NavigateDirection { Parent, NextSibling, PreviousSibling, FirstChild, LastChild }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct UiaRect
+    {
+        public double left, top, width, height;
+
+        internal UiaRect(Rectangle bounds) =>
+            (left, top, width, height) = (bounds.X, bounds.Y, bounds.Width, bounds.Height);
+
+        internal readonly bool Contains(double x, double y) =>
+            x >= left && x < left + width && y >= top && y < top + height;
+    }
+
+    [DllImport("UIAutomationCore.dll", ExactSpelling = true)]
+    private static extern nint UiaReturnRawElementProvider(nint hwnd, nint wParam, nint lParam, IRawElementProviderSimple provider);
+
+    [DllImport("UIAutomationCore.dll", ExactSpelling = true)]
+    private static extern int UiaHostProviderFromHwnd(nint hwnd, out IRawElementProviderSimple? provider);
+
+    // UIAutomationCore.h defines independent IUnknown vtables. In particular,
+    // Navigate and ElementProviderFromPoint each occupy slot 3 of their own interface.
+    [ComImport, Guid("d6dd68d1-86fd-4332-8666-9abedea2d24c"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IRawElementProviderSimple
+    {
+        ProviderOptions ProviderOptions { get; }
+        [return: MarshalAs(UnmanagedType.IUnknown)]
+        object? GetPatternProvider(int patternId);
+        [return: MarshalAs(UnmanagedType.Struct)]
+        object? GetPropertyValue(int propertyId);
+        IRawElementProviderSimple? HostRawElementProvider { get; }
+    }
+
+    [ComImport, Guid("f7063da8-8359-439c-9297-bbc5299a7d87"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IRawElementProviderFragment
+    {
+        IRawElementProviderFragment? Navigate(NavigateDirection direction);
+        [return: MarshalAs(UnmanagedType.SafeArray, SafeArraySubType = VarEnum.VT_I4)]
+        int[]? GetRuntimeId();
+        UiaRect BoundingRectangle { get; }
+        [return: MarshalAs(UnmanagedType.SafeArray, SafeArraySubType = VarEnum.VT_UNKNOWN)]
+        IRawElementProviderFragmentRoot[]? GetEmbeddedFragmentRoots();
+        void SetFocus();
+        IRawElementProviderFragmentRoot FragmentRoot { get; }
+    }
+
+    [ComImport, Guid("620ce2a5-ab8f-40a9-86cb-de3c75599b58"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IRawElementProviderFragmentRoot
+    {
+        IRawElementProviderFragment? ElementProviderFromPoint(double x, double y);
+        IRawElementProviderFragment? GetFocus();
+    }
+
+    [ComImport, Guid("54fcb24b-e18e-47a2-b4d3-eccbe77599a2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IInvokeProvider
+    {
+        void Invoke();
+    }
+
     // The UIA fragment supplies just the virtual buttons. The host provider
     // continues to expose the window's real child controls and window patterns.
-    [ComVisible(true)]
-    private sealed class CaptionProvider(ChromeForm form) : IRawElementProviderFragmentRoot
+    [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+    private sealed class CaptionProvider : IRawElementProviderSimple, IRawElementProviderFragment, IRawElementProviderFragmentRoot
     {
-        private readonly ButtonProvider?[] buttons = new ButtonProvider[form.ButtonCount];
-        internal ButtonProvider? At(int index) => (uint)index < form.ButtonCount
-            ? buttons[index] ??= new ButtonProvider(this, form.AccessibilityObject.GetChild(index)!, index)
-            : null;
+        private readonly ChromeForm form;
+        private readonly nint hwnd;
+        private readonly ButtonProvider[] buttons;
+
+        internal CaptionProvider(ChromeForm form, nint hwnd)
+        {
+            this.form = form;
+            this.hwnd = hwnd;
+            // Resolve WinForms accessibility objects on the owning WM_GETOBJECT thread.
+            var tree = form.AccessibilityObject;
+            buttons = new ButtonProvider[form.ButtonCount];
+            for (int i = 0; i < buttons.Length; i++)
+                buttons[i] = new ButtonProvider(this, tree.GetChild(i)!, i);
+        }
+
+        private bool IsAvailable => form.captionProvider == this && form.IsHandleCreated && !form.Disposing && !form.IsDisposed;
+        internal ButtonProvider? At(int index) => (uint)index < buttons.Length ? buttons[index] : null;
         public ProviderOptions ProviderOptions => ProviderOptions.ServerSideProvider;
-        public IRawElementProviderSimple? HostRawElementProvider => form.IsHandleCreated
-            ? AutomationInteropProvider.HostProviderFromHandle(form.Handle) : null;
+        public IRawElementProviderSimple? HostRawElementProvider =>
+            IsAvailable && UiaHostProviderFromHwnd(hwnd, out var host) >= 0 ? host : null;
         public object? GetPatternProvider(int patternId) => null;
-        public object? GetPropertyValue(int propertyId) => propertyId == AutomationElementIdentifiers.NameProperty.Id ? form.Text : null;
-        public System.Windows.Rect BoundingRectangle => System.Windows.Rect.Empty;
+        public object? GetPropertyValue(int propertyId) => propertyId == NamePropertyId && IsAvailable ? form.Text : null;
+        public UiaRect BoundingRectangle => default;
         public IRawElementProviderFragmentRoot FragmentRoot => this;
         public int[]? GetRuntimeId() => null;
-        public IRawElementProviderSimple[]? GetEmbeddedFragmentRoots() => null;
+        public IRawElementProviderFragmentRoot[]? GetEmbeddedFragmentRoots() => null;
         public void SetFocus() { }
         public IRawElementProviderFragment? GetFocus() => null;
         public IRawElementProviderFragment? Navigate(NavigateDirection direction) => direction switch
         {
             NavigateDirection.FirstChild => At(0),
-            NavigateDirection.LastChild => At(form.ButtonCount - 1),
+            NavigateDirection.LastChild => At(buttons.Length - 1),
             _ => null
         };
         public IRawElementProviderFragment? ElementProviderFromPoint(double x, double y)
         {
-            for (int i = 0; i < form.ButtonCount; i++)
-                if (At(i) is { } button && button.BoundingRectangle.Contains(x, y)) return button;
+            foreach (var button in buttons)
+                if (button.BoundingRectangle.Contains(x, y)) return button;
             return null;
         }
         internal void Invoke(AccessibleObject item)
         {
-            if (form.IsHandleCreated && !form.Disposing) form.BeginInvoke(item.DoDefaultAction);
+            if (!IsAvailable) return;
+            try
+            {
+                // The HWND can be destroyed or recreated before the callback runs.
+                form.BeginInvoke(() => { if (IsAvailable) item.DoDefaultAction(); });
+            }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
         }
     }
 
-    [ComVisible(true)]
-    private sealed class ButtonProvider(CaptionProvider root, AccessibleObject item, int index) : IRawElementProviderFragment, IInvokeProvider
+    [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+    private sealed class ButtonProvider(CaptionProvider root, AccessibleObject item, int index)
+        : IRawElementProviderSimple, IRawElementProviderFragment, IInvokeProvider
     {
         public ProviderOptions ProviderOptions => ProviderOptions.ServerSideProvider;
         public IRawElementProviderSimple? HostRawElementProvider => null;
-        public object? GetPatternProvider(int patternId) => patternId == InvokePatternIdentifiers.Pattern.Id ? this : null;
-        public object? GetPropertyValue(int propertyId)
+        public object? GetPatternProvider(int patternId) => patternId == InvokePatternId ? this : null;
+        public object? GetPropertyValue(int propertyId) => propertyId switch
         {
-            if (propertyId == AutomationElementIdentifiers.ControlTypeProperty.Id) return ControlType.Button.Id;
-            if (propertyId == AutomationElementIdentifiers.NameProperty.Id) return item.Name;
-            if (propertyId == AutomationElementIdentifiers.IsEnabledProperty.Id) return !item.State.HasFlag(AccessibleStates.Unavailable);
-            if (propertyId == AutomationElementIdentifiers.IsOffscreenProperty.Id) return item.Bounds.IsEmpty;
-            if (propertyId == AutomationElementIdentifiers.IsControlElementProperty.Id ||
-                propertyId == AutomationElementIdentifiers.IsContentElementProperty.Id) return true;
-            return null;
-        }
-        public System.Windows.Rect BoundingRectangle
-        {
-            get
-            {
-                var bounds = item.Bounds;
-                return new(bounds.X, bounds.Y, bounds.Width, bounds.Height);
-            }
-        }
+            ControlTypePropertyId => ButtonControlTypeId,
+            NamePropertyId => item.Name,
+            IsEnabledPropertyId => !item.State.HasFlag(AccessibleStates.Unavailable),
+            IsOffscreenPropertyId => item.Bounds.IsEmpty,
+            IsControlElementPropertyId or IsContentElementPropertyId => true,
+            _ => null
+        };
+        public UiaRect BoundingRectangle => new(item.Bounds);
         public IRawElementProviderFragmentRoot FragmentRoot => root;
-        public int[] GetRuntimeId() => [AutomationInteropProvider.AppendRuntimeId, index + 1];
-        public IRawElementProviderSimple[]? GetEmbeddedFragmentRoots() => null;
+        public int[] GetRuntimeId() => [AppendRuntimeId, index + 1];
+        public IRawElementProviderFragmentRoot[]? GetEmbeddedFragmentRoots() => null;
         public void SetFocus() { }
         public IRawElementProviderFragment? Navigate(NavigateDirection direction) => direction switch
         {
@@ -540,7 +621,7 @@ internal class ChromeForm : Form
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         if (showCaption) DrawCaption(g);
-        if (Maximized) return;
+        if (Maximized || NativeCorners) return;
         using var edge = UiTheme.RoundedRect(new RectangleF(.5F, .5F, Width - 1F, Height - 1F), CornerRadius - .5F);
         using var pen = new Pen(UiTheme.Blend(UiTheme.Border, UiTheme.TextMuted, CaptionActive ? .36F : .28F), 1);
         g.DrawPath(pen, edge);
@@ -549,10 +630,14 @@ internal class ChromeForm : Form
     private void DrawCaption(Graphics g)
     {
         int h = CaptionHeight;
+        int pad = Maximized || NativeCorners ? 0 : 1;
+        // Antialiasing a full-width fill blends the first pixel column with the background.
+        if (pad == 0) g.SmoothingMode = SmoothingMode.None;
         using var surface = new SolidBrush(UiTheme.Blend(UiTheme.Background, UiTheme.Card, .52F));
-        g.FillRectangle(surface, 1, 0, Width - 2, h);
+        g.FillRectangle(surface, pad, 0, Width - 2 * pad, h);
         using var rule = new Pen(Color.FromArgb(165, UiTheme.Border));
-        g.DrawLine(rule, 1, h - 1, Width - 2, h - 1);
+        g.DrawLine(rule, pad, h - 1, Width - 1 - pad, h - 1);
+        if (pad == 0) g.SmoothingMode = SmoothingMode.AntiAlias;
         int iconSize = Px(24), x = Px(19);
         g.DrawIcon(AppIcon.Shared, new Rectangle(x, (h - iconSize) / 2, iconSize, iconSize));
         x += iconSize + Px(10);

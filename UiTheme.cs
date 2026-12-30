@@ -261,10 +261,15 @@ internal static class UiTheme
 
     internal static void SetNativeCorners(nint handle, bool maximized)
     {
-        int preference = maximized ? 1 : 2; // DWMWCP_DONOTROUND / DWMWCP_ROUND
-        int border = ColorTranslator.ToWin32(Border);
-        DwmSetWindowAttribute(handle, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, ref preference, sizeof(int));
-        DwmSetWindowAttribute(handle, 34 /* DWMWA_BORDER_COLOR */, ref border, sizeof(int));
+        try
+        {
+            int preference = maximized ? 1 : 2; // DWMWCP_DONOTROUND / DWMWCP_ROUND
+            int border = ColorTranslator.ToWin32(Border);
+            DwmSetWindowAttribute(handle, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, ref preference, sizeof(int));
+            DwmSetWindowAttribute(handle, 34 /* DWMWA_BORDER_COLOR */, ref border, sizeof(int));
+        }
+        catch (DllNotFoundException) { }
+        catch (EntryPointNotFoundException) { }
     }
 
     public static void SetNativeTheme(IntPtr handle, string theme)

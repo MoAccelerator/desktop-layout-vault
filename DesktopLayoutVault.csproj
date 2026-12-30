@@ -14,8 +14,6 @@
     <DefaultItemExcludes>$(DefaultItemExcludes);release/**;recovery/**;verification/**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
-    <!-- Windows UI Automation provider and client contracts for the custom caption. -->
-    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
     <EmbeddedResource Include="assets/desktop-layout-vault.ico" LogicalName="DesktopLayoutVault.AppIcon.ico" />
   </ItemGroup>
 </Project>
