@@ -35,6 +35,14 @@ public static class HistoricalRecovery
     // Standalone previews never load recovered files or query the monitor topology.
     internal static void RenderPreview(string path)
     {
+        using var dialog = CreatePreviewWindow();
+        dialog.RenderOfflinePreview(path);
+    }
+
+    internal static ChromeForm CreatePreview() => CreatePreviewWindow();
+
+    private static RecoveryDialog CreatePreviewWindow()
+    {
         static RecoveredGrid SampleGrid(int index, int columns, int rows, int count) => new()
         {
             Index = index, Columns = columns, Rows = rows,
@@ -44,8 +52,9 @@ public static class HistoricalRecovery
             }).ToList()
         };
         var record = new GridRecord { Grids = [SampleGrid(0, 22, 13, 31), SampleGrid(1, 12, 19, 24)] };
-        using var dialog = new RecoveryDialog(null, [new RecoveredSource("示例网格.json", record, [])]);
-        dialog.RenderOfflinePreview(path);
+        var dialog = new RecoveryDialog(null, [new RecoveredSource("示例网格.json", record, [])]);
+        dialog.PrepareOfflinePreview();
+        return dialog;
     }
 
     /// <summary>First (ordinal by file name) record in recovered-layouts that passes full validation, or null.</summary>
@@ -233,7 +242,7 @@ public static class HistoricalRecovery
         private readonly VaultButton export = new("导出原始网格记录");
         private readonly VaultButton refresh = new("刷新当前屏幕");
         private readonly VaultButton generate = new("生成待确认布局");
-        private readonly VaultButton collect = new("应用当前屏幕并收纳外屏", ButtonKind.Primary);
+        private readonly VaultButton collect = new("适配当前屏幕并收纳外屏", ButtonKind.Primary);
         private readonly VaultButton close = new("关闭", ButtonKind.Subtle);
         private RecoveredSource current;
         private List<MonitorState> monitors = new();
@@ -382,10 +391,10 @@ public static class HistoricalRecovery
         {
             current = source;
             var record = source.Record;
-            Text = record.UserConfirmed ? "找回的双屏记录 · 网格已确认" : "找回的双屏记录 · 待核验";
+            Text = record.UserConfirmed ? "双屏历史记录 · 网格已确认" : "双屏历史记录 · 待核验";
             title.Text = $"找到了两个网格，共 {record.Grids.Sum(g => g.Icons.Count)} 个图标";
             intro.Text = record.UserConfirmed
-                ? "网格摆放已由你确认。下图展示各屏内的位置；可通过“应用当前屏幕并收纳外屏”按当前连接情况处理。记录日期和历史绝对像素坐标仍未确定。"
+                ? $"网格摆放已由你确认。下图展示各屏内的位置，可通过“{collect.Text}”按当前连接情况处理。记录日期和历史绝对像素坐标仍未确定。"
                 : "记录日期未知，无法确认这就是断开双屏前的最后摆放。下图展示各屏内的网格位置；当年的屏幕左右顺序、主屏和绝对像素位置尚未确认。";
             int tallest = record.Grids.Max(g => g.Rows);
             for (int index = 0; index < previews.Length; index++)
@@ -424,7 +433,7 @@ public static class HistoricalRecovery
             string modes = record.ConfirmedModes() is { } confirmed ? $"（已确认：{confirmed}）" : "";
             connection.Text = enough
                 ? $"当前连接 {monitors.Count} 屏。请选择两份网格分别属于哪块屏幕；生成时还会检查网格尺寸与每屏的实际图标基准。"
-                : $"当前只连接 {monitors.Count} 屏，可以预览、导出或直接“应用当前屏幕并收纳外屏”。生成像素候选需要接回原来的双屏{modes}。";
+                : $"当前只连接 {monitors.Count} 屏，可以预览、导出或直接“{collect.Text}”。生成像素候选需要接回原来的双屏{modes}。";
             explanation.Text = (record.UserConfirmed
                     ? "这份网格摆放已由你确认；记录日期、历史绝对像素原点和历史图标大小仍未确定。\r\n"
                     : "这份缓存只证明曾保存过上述两份网格；没有保存可确认的日期与当时屏幕原点，历史图标大小也未知。\r\n")
@@ -527,7 +536,6 @@ public static class HistoricalRecovery
         {
             try
             {
-                PrepareOfflinePreview();
                 Show();
                 SavePreviewPng(path);
                 File.WriteAllText(path + ".json", JsonSerializer.Serialize(new
@@ -559,7 +567,7 @@ public static class HistoricalRecovery
             try { action(store); }
             catch (Exception exception)
             {
-                store.AppendActivityLog("找回的双屏记录操作未完成：" + exception);
+                store.AppendActivityLog("双屏历史记录操作未完成：" + exception);
                 VaultDialog.Show(this, exception.Message, "操作未完成", DialogKind.Warning);
             }
         }
@@ -600,7 +608,7 @@ public static class HistoricalRecovery
             if (Width < Px(48) || Height < Px(48)) return;
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
             Color edge = tall ? UiTheme.Accent : UiTheme.Violet;
-            var frame = new RectangleF(0.5F, 0.5F, Width - 1.5F, Height - 1.5F);
+            var frame = new RectangleF(0.5F, 0.5F, Width - 1F, Height - 1F);
             using (var path = UiTheme.RoundedRect(frame, Px(12)))
             {
                 using (var fill = new SolidBrush(UiTheme.Canvas)) graphics.FillPath(fill, path);
@@ -611,10 +619,11 @@ public static class HistoricalRecovery
             var header = new Rectangle(inset, 0, Width - 2 * inset, headerHeight);
             string name = $"网格 {(long)index + 1}";
             const TextFormatFlags format = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
-            int nameWidth = Math.Min(header.Width / 2, TextRenderer.MeasureText(graphics, name, UiTheme.BodyBold).Width + Px(6));
-            TextRenderer.DrawText(graphics, name, UiTheme.BodyBold, header with { Width = nameWidth }, edge, format);
+            var fonts = UiTheme.For(this);
+            int nameWidth = Math.Min(header.Width / 2, TextRenderer.MeasureText(graphics, name, fonts.BodyBold).Width + Px(6));
+            TextRenderer.DrawText(graphics, name, fonts.BodyBold, header with { Width = nameWidth }, edge, format);
             var detail = new Rectangle(header.Left + nameWidth, header.Top, header.Width - nameWidth, header.Height);
-            TextRenderer.DrawText(graphics, $"{columns} 列 × {rows} 行 · {cells.Length} 个图标", UiTheme.Small, detail, UiTheme.TextMuted,
+            TextRenderer.DrawText(graphics, $"{columns} 列 × {rows} 行 · {cells.Length} 个图标", fonts.Small, detail, UiTheme.TextMuted,
                 TextFormatFlags.Right | format);
 
             float pad = Px(18);

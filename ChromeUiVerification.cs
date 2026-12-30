@@ -1,12 +1,189 @@
 using System.Runtime.InteropServices;
+using System.Windows.Automation;
 
 namespace DesktopLayoutVault;
 
-/// <summary>Offline only. Real HWNDs are transparent, off-screen and never activated.</summary>
+/// <summary>Offline only. Temporary HWNDs stay transparent, including during native maximize/restore.</summary>
 internal static class ChromeUiVerification
 {
     public static void Run(Action<string, Action> test)
     {
+        using var noActivation = new TestThreadActivationGuard();
+        test("chrome-assembly-prelink-all", () =>
+        {
+            foreach (Type type in typeof(Program).Assembly.GetTypes()) Marshal.PrelinkAll(type);
+        });
+
+        test("chrome-uia-client-caption-and-content", () =>
+        {
+            using var form = new ChromeForm(resizable: true, minimize: true) { Size = new(560, 360) };
+            form.PrepareOfflinePreview();
+            form.Controls.Add(new Button { Text = "普通按钮" });
+            form.Show();
+            var handle = form.Handle;
+            // A UIA client runs on an MTA thread. Pump only the isolated self-test
+            // queue so Windows can marshal provider requests to the owning STA.
+            var client = Task.Run(() =>
+            {
+                var root = AutomationElement.FromHandle(handle);
+                var items = root.FindAll(TreeScope.Children, Condition.TrueCondition).Cast<AutomationElement>()
+                    .Where(c => c.Current.ControlType == ControlType.Button).ToDictionary(c => c.Current.Name);
+                foreach (string name in new[] { "普通按钮", "最小化", "最大化", "关闭" })
+                    Require(items.TryGetValue(name, out var item) && item.TryGetCurrentPattern(InvokePattern.Pattern, out _),
+                        $"UIA 客户端无法调用 {name}");
+                ((InvokePattern)items["最大化"].GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+            });
+            long deadline = Environment.TickCount64 + 8000;
+            while ((!client.IsCompleted || (client.IsCompletedSuccessfully && form.WindowState != FormWindowState.Maximized))
+                && Environment.TickCount64 < deadline)
+            {
+                Application.DoEvents();
+                Thread.Sleep(5);
+            }
+            Require(client.IsCompleted, "UIA 客户端超时");
+            client.GetAwaiter().GetResult();
+            Require(form.WindowState == FormWindowState.Maximized && GetActiveWindow() != handle, "UIA 最大化未生效或抢占激活");
+        });
+
+        test("chrome-dpi-performautoscale-150", () => AtScale(1F, () =>
+        {
+            using var form = new DpiProbeForm { Size = new(600, 400), MinimumSize = new(400, 300) };
+            form.PrepareOfflinePreview(form.DeviceDpi == 96 ? 64F : form.DeviceDpi / 1.5F);
+            var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2 };
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 160));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
+            grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            form.Controls.Add(grid);
+            Require(UiTheme.PreviewScale == 1F && form.AutoScaleMode != AutoScaleMode.Dpi, "控件树构建前已消耗设计 DPI");
+            form.Show();
+            void VerifyScale()
+            {
+                Require(form.AutoScaleMode == AutoScaleMode.Dpi && form.AutoScaleDimensions == form.CurrentAutoScaleDimensions,
+                    "WinForms 尚未完成自动缩放");
+                Require(form.Size == new Size(900, 600) && form.MinimumSize == new Size(600, 450),
+                    $"系统缩放未正确应用于窗体 {form.Size} 和最小尺寸 {form.MinimumSize}");
+                Require(grid.ColumnStyles[0].Width == 240 && grid.RowStyles[0].Height == 72 &&
+                    grid.GetColumnWidths()[0] == 240 && grid.GetRowHeights()[0] == 72, "固定行列未缩放到 150%");
+            }
+            VerifyScale();
+            form.PerformAutoScale();
+            form.Recreate();
+            VerifyScale();
+        }));
+
+        foreach (float factor in new[] { 1.25F, 1.5F, 2F })
+        {
+            test($"chrome-dpi-main-and-autosize-{factor * 100}", () => AtScale(1F, () =>
+            {
+                using var form = new MainForm(isRenderPreview: true, startOnRescueTab: true);
+                Require(!form.IsHandleCreated, "派生窗体构造期间提前创建了 HWND");
+                form.PrepareOfflinePreview(form.DeviceDpi / factor);
+                form.Show();
+                Size Scaled(int w, int h) => Size.Round(new SizeF(w * factor, h * factor));
+                Require(form.Size == Scaled(1240, 840) && form.MinimumSize == Scaled(1080, 740),
+                    $"主窗系统缩放错误 {form.Size} / {form.MinimumSize}");
+                var panel = Descendants(form).OfType<WindowRescuePanel>().Single();
+                var recorder = Descendants(panel).Single(c => c.AccessibleName == "录制全局快捷键");
+                Require(recorder.Size == Scaled(236, 34), $"守护面板内控件缩放次数错误 {recorder.Size}");
+                using var dialog = VaultDialog.CreatePreview();
+                dialog.PrepareOfflinePreview(dialog.DeviceDpi / factor);
+                dialog.Show();
+                var label = Descendants(dialog).OfType<Label>().Single();
+                Require(dialog.AutoSize && dialog.MinimumSize.Width == Scaled(410, 0).Width &&
+                    dialog.Width >= dialog.MinimumSize.Width && label.MaximumSize.Width == Scaled(480, 0).Width,
+                    $"自动尺寸对话框未同步缩放 {dialog.Size} / {dialog.MinimumSize} / {label.MaximumSize}");
+                CheckLayout(dialog);
+            }));
+        }
+
+        test("chrome-dwm-region-policy-and-nonclient", () =>
+        {
+            Require(!ChromeForm.UsesNativeDwmCorners(19045, false) && ChromeForm.UsesNativeDwmCorners(22631, false) &&
+                !ChromeForm.UsesNativeDwmCorners(22631, true) && ChromeForm.UsesNativeDwmCorners(22000, false),
+                "Win10、Win11 或离线圆角策略错误");
+            using var form = new ChromeForm(resizable: true);
+            form.PrepareOfflinePreview();
+            form.Show();
+            Require((Style(form, -16) & 0xC0000) == 0xC0000 && (Style(form, -20) & 0x08000000) != 0 &&
+                form.Opacity == 0 && !form.ShowInTaskbar, $"系统菜单、可调整框架或离线样式缺失 {Style(form, -16):X}/{Style(form, -20):X} {form.Opacity} {form.ShowInTaskbar}");
+            foreach (int active in new[] { 1, 0, 1, 0 })
+            {
+                Require(SendMessage(form.Handle, 0x86, active, 0) == 1 && form.CaptionActive == (active != 0),
+                    "未接管 WM_NCACTIVATE");
+                Require(SendMessage(form.Handle, 0x85, 1, 0) == 0 && form.ClientSize == form.Size, "WM_NCPAINT 未被拦截");
+            }
+        });
+
+        test("chrome-restored-anchor-and-negative-lparam", () =>
+        {
+            using var form = new ChromeForm(resizable: true, minimize: true) { Width = 1240 };
+            form.PrepareOfflinePreview();
+            int low = UiTheme.ScaleLogical(form, 7) + UiTheme.ScaleLogical(form, 12);
+            int high = form.Width - UiTheme.ScaleLogical(form, 8) - 3 * UiTheme.ScaleLogical(form, 46) - UiTheme.ScaleLogical(form, 16);
+            Require(form.RestoreDragOffset(0) == low && form.RestoreDragOffset(.5) == 620 &&
+                form.RestoreDragOffset(2370d / 2560) == high, "拖拽还原后鼠标落在按钮或边缘");
+            Require((nuint)ChromeForm.PackScreenPoint(new(-2, -3)) == 0xfffdfffeU, "负屏幕坐标发生符号扩展");
+        });
+
+        test("chrome-caption-accessibility-drag-minimize", () =>
+        {
+            using var form = new ChromeForm(resizable: true, minimize: true) { Size = new(530, 370) };
+            form.PrepareOfflinePreview();
+            var content = new Panel();
+            form.Controls.Add(content);
+            form.Show();
+            var tree = form.AccessibilityObject;
+            var min = tree.GetChild(0)!;
+            var max = tree.GetChild(1)!;
+            var close = tree.GetChild(2)!;
+            Require(tree.GetChildCount() == 4 && tree.GetChild(3) == content.AccessibilityObject &&
+                min.Name == "最小化" && max.Name == "最大化" && close.Name == "关闭" &&
+                close.Role == AccessibleRole.PushButton && tree.HitTest(close.Bounds.Left + 1, close.Bounds.Top + 1) == close,
+                "标题栏无障碍名称、角色或命中错误");
+            nint Center(AccessibleObject button) => ChromeForm.PackScreenPoint(form.PointToClient(
+                new Point(button.Bounds.Left + button.Bounds.Width / 2, button.Bounds.Top + button.Bounds.Height / 2)));
+            SendMessage(form.Handle, 0x201, 1, Center(close));
+            Require(form.HasHotButton && close.State == AccessibleStates.Pressed, "未捕获关闭按钮按下");
+            SendMessage(form.Handle, 0x200, 1, Center(max));
+            Require(!form.HasHotButton, "按住关闭拖离后误亮邻键");
+            SendMessage(form.Handle, 0x202, 0, Center(max));
+            Require(form.Visible && form.WindowState == FormWindowState.Normal, "跨按钮释放时误触");
+            var normal = form.Size;
+            min.DoDefaultAction();
+            Require(form.WindowState == FormWindowState.Minimized, "最小化按钮失效");
+            form.WindowState = FormWindowState.Normal;
+            Require(form.WindowState == FormWindowState.Normal && form.Size == normal && form.Region != null, "最小化后未正确还原");
+            Require(GetActiveWindow() != form.Handle, "最小化还原时激活了离线窗体");
+            max.DoDefaultAction();
+            Require(form.WindowState == FormWindowState.Maximized && max.Name == "还原", "最大化后无障碍名称未切换");
+            max.DoDefaultAction();
+            Require(form.WindowState == FormWindowState.Normal && max.Name == "最大化", "还原操作失效");
+            close.DoDefaultAction();
+            Require(!form.Visible, "无障碍关闭操作失效");
+        });
+
+        test("chrome-disconnected-screen-maximized", () =>
+        {
+            Rectangle primary = new(0, 0, 1920, 1040), detached = new(-2560, -160, 2560, 1440);
+            Rectangle normal = new(100, 100, 1240, 840), lost = new(-2060, 0, 1240, 840);
+            var minimum = new Size(1080, 740);
+            Require(MainForm.ComputeSafeVisibleBounds(lost, minimum, [primary, detached], primary, detached) == null,
+                "误移动仍连接的副屏窗口");
+            foreach (var (restore, bounds) in new[] { (lost, primary), (normal, detached), (lost, detached) })
+                Require(MainForm.ComputeSafeVisibleBounds(restore, minimum, [primary], primary, bounds) is { } adjusted &&
+                    primary.Contains(adjusted) && adjusted.Size == normal.Size, "未检查最大化和还原位置");
+            using var form = new MainForm(isRenderPreview: true);
+            form.Show();
+            form.Location = new Point(-30000, -30000);
+            form.WindowState = FormWindowState.Maximized;
+            var work = Screen.PrimaryScreen!.WorkingArea;
+            form.EnsureVisibleOnAnyScreen([work], work);
+            Require(form.WindowState == FormWindowState.Maximized && form.RestoreBounds.IntersectsWith(work), "断屏后还原坐标仍在屏外");
+            form.WindowState = FormWindowState.Normal;
+            Require(form.Bounds.IntersectsWith(work) && GetActiveWindow() != form.Handle, "取消最大化后落在屏外或激活了离线窗体");
+        });
+
         foreach (var (edge, monitor, work, expected) in new (string, Rectangle, Rectangle, Rectangle)[]
         {
             ("bottom", new(0, 0, 2560, 1440), new(0, 0, 2560, 1400), new(0, 0, 2560, 1400)),
@@ -56,7 +233,7 @@ internal static class ChromeUiVerification
             int NativeHit(int x, int y)
             {
                 var point = form.PointToScreen(new Point(x, y));
-                return (int)SendMessage(form.Handle, 0x84, 0, (point.Y << 16) | (point.X & 0xFFFF));
+                return (int)SendMessage(form.Handle, 0x84, 0, ChromeForm.PackScreenPoint(point));
             }
             int mid = form.CaptionHeight / 2;
             Require(NativeHit(1, mid) == ChromeForm.HTLEFT && NativeHit(45, mid) == ChromeForm.HTCAPTION &&
@@ -70,10 +247,12 @@ internal static class ChromeUiVerification
                 var normalSize = form.Size;
                 SendMessage(form.Handle, 0xA3 /* WM_NCLBUTTONDBLCLK */, ChromeForm.HTCAPTION, 0);
                 Require(form.WindowState == FormWindowState.Maximized && form.Region == null, "实际最大化未切换为直角");
+                Require(GetActiveWindow() != form.Handle, "离线最大化测试不应激活窗口");
                 Rectangle work = Screen.FromHandle(form.Handle).WorkingArea;
                 Require(work == area && work == form.Bounds, $"实际最大化偏差 {form.Left - work.Left},{form.Top - work.Top} 尺寸差 {form.Width - work.Width},{form.Height - work.Height}");
                 Require(NativeHit(1, mid) == ChromeForm.HTCAPTION, "最大化后仍可拖动左侧调整尺寸");
                 SendMessage(form.Handle, 0xA3, ChromeForm.HTCAPTION, 0);
+                Require(GetActiveWindow() != form.Handle, "离线还原测试不应激活窗口");
                 Require(form.WindowState == FormWindowState.Normal && form.Region != null && form.Size == normalSize, $"实际还原状态 {form.WindowState}, 圆角 {form.Region != null}, 尺寸差 {form.Width-normalSize.Width},{form.Height-normalSize.Height}");
             }
         });
@@ -123,14 +302,18 @@ internal static class ChromeUiVerification
             }
         });
 
-        test("chrome-png-alpha-matches-region", () =>
+        foreach (bool useRegion in new[] { true, false })
+        test(useRegion ? "chrome-png-alpha-matches-region" : "chrome-png-alpha-without-region", () =>
         {
             using var menu = new TrayPopupMenu();
             menu.PrepareOfflinePreview();
             string file = Path.Combine(Path.GetTempPath(), $"dlv-outline-{Guid.NewGuid():N}.png");
             try
             {
+                _ = menu.Handle;
+                if (!useRegion) menu.Region = null;
                 menu.SavePreviewPng(file);
+                Require((menu.Region != null) == useRegion, "未使用预期的 PNG 裁剪路径");
                 using var bitmap = new Bitmap(file);
                 Require(bitmap.Size == menu.ClientSize, "PNG 尺寸不匹配");
                 foreach (int x in new[] { 0, bitmap.Width / 2, bitmap.Width - 1 })
@@ -141,6 +324,77 @@ internal static class ChromeUiVerification
                 }
             }
             finally { File.Delete(file); }
+        });
+
+        test("chrome-tray-disabled-cancelmode-and-foreground-fallback", () =>
+        {
+            using var menu = new TrayPopupMenu();
+            menu.PrepareOfflinePreview();
+            menu.Enabled = false;
+            menu.ShowAt(Point.Empty);
+            Require(!menu.Visible && !menu.FallbackRunning, "禁用状态仍弹出菜单");
+            menu.Enabled = true;
+            Require((Style(menu, -20) & 0x08000080) == 0x08000080 && menu.AutoScaleMode == AutoScaleMode.None,
+                "托盘菜单缺少工具窗或离线样式");
+            EnableWindow(menu.Handle, false); // Simulate WinForms' native modal loop, independently of Enabled.
+            menu.ShowAt(Point.Empty);
+            Require(menu.Enabled && !menu.Visible && !menu.FallbackRunning, "WS_DISABLED 下仍弹出菜单");
+            EnableWindow(menu.Handle, true);
+            void Open()
+            {
+                menu.ShowAt(Point.Empty);
+                Require(menu.Visible && menu.FallbackRunning && menu.Opacity == 0, "无法取得前台时未启用兜底");
+            }
+            void Closed() => Require(!menu.Visible && !menu.FallbackRunning, "菜单或兜底计时器未关闭");
+            Open();
+            menu.CheckFallback(0, false);
+            Require(menu.Visible && menu.FallbackRunning, "未发生外部操作时过早退出");
+            menu.CheckFallback(0, true);
+            Closed();
+            Open();
+            menu.CheckFallback(1, false);
+            Closed();
+            Open();
+            menu.CheckFallback(menu.Handle, false);
+            Require(menu.Visible && !menu.FallbackRunning, "取得前台后仍轮询");
+            menu.Dismiss();
+            Open();
+            SendMessage(menu.Handle, 0x001F, 0, 0);
+            Closed();
+            Open();
+            menu.Hide();
+            Closed();
+            Open();
+            menu.Dispose();
+            Require(!menu.FallbackRunning, "销毁后仍轮询");
+        });
+
+        test("chrome-dpi-change-fonts-and-geometry", () =>
+        {
+            using var form = new ChromeForm(resizable: true) { Size = new(540, 380) };
+            var label = UiTheme.MakeLabel("跨屏字体", UiTheme.SmallBold, UiTheme.Text);
+            form.Controls.Add(label);
+            form.PrepareOfflinePreview();
+            form.Show();
+            using var menu = new TrayPopupMenu();
+            menu.PrepareOfflinePreview();
+            menu.Show();
+            int initial = form.DeviceDpi;
+            int target = initial == 144 ? 96 : 144;
+            var first = UiTheme.For(form).SmallBold;
+            foreach (int dpi in new[] { target, initial })
+            {
+                SendDpiChange(form, dpi);
+                SendDpiChange(menu, dpi);
+                var fonts = UiTheme.ForDpi(dpi);
+                Require(form.DeviceDpi == dpi && form.Padding.Top == form.CaptionHeight &&
+                    form.CaptionHeight == (int)Math.Round(49 * dpi / 96d), "DPI 变更后标题和间距未同步");
+                Require(Math.Abs(fonts.SmallBold.Size / first.Size - dpi / (float)initial) < .001F &&
+                    label.Font.Equals(fonts.SmallBold) && form.Font.Equals(fonts.Body), "控件字体未跟随目标屏 DPI");
+                Require(menu.DeviceDpi == dpi && menu.Font.Equals(fonts.Body) &&
+                    menu.Width == UiTheme.ScaleLogical(menu, 320), "托盘字体或宽度未跟随目标屏 DPI");
+            }
+            Require(ReferenceEquals(first, UiTheme.For(form).SmallBold), "跨屏返回时未复用缓存字体");
         });
 
         test("chrome-tray-status-disabled-and-keyboard", () =>
@@ -191,9 +445,34 @@ internal static class ChromeUiVerification
 
         foreach (float scale in new[] { 1F, 1.5F })
         {
+            test($"chrome-tray-hotkey-and-lock-{scale * 100}", () => AtScale(scale, () =>
+            {
+                using var menu = new TrayPopupMenu();
+                menu.PrepareOfflinePreview();
+                const string shortcut = "Ctrl+Alt+Shift+R";
+                menu.UpdateStatus(3, 2, 2, shortcut, false);
+                int initialWidth = menu.BadgeBounds.Width;
+                Require(menu.ShortcutColor == UiTheme.TextMuted && menu.RescueShortcut == shortcut, "正常快捷键错误");
+                foreach (var (status, hint, color) in new[] { (HotkeyStatus.Conflict, "冲突", UiTheme.Danger),
+                    (HotkeyStatus.Error, "失败", UiTheme.Amber), (HotkeyStatus.Registered, shortcut, UiTheme.TextMuted) })
+                {
+                    menu.UpdateStatus(3, 2, 2, shortcut, false, quiet: true, hotkeyStatus: status, displayOffOrLocked: true);
+                    Require(menu.GuardState == "息屏或锁屏中" && menu.RescueShortcut.Contains(hint) &&
+                        menu.ShortcutColor == color, "锁屏或冲突状态未同步");
+                    static int Width(string text, Font font) => TextRenderer.MeasureText(text, font, Size.Empty,
+                        TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
+                    var fonts = UiTheme.For(menu);
+                    Require(menu.BadgeBounds.Width > initialWidth && menu.TitleBounds.Right < menu.BadgeBounds.Left &&
+                        menu.TitleBounds.Width >= Width(menu.Text, fonts.Subheading) &&
+                        menu.BadgeTextBounds.Width >= Width(menu.GuardState, fonts.SmallBold) &&
+                        menu.ShortcutBounds.Width >= Width(menu.RescueShortcut, fonts.Small), "状态胶囊、标题或快捷键截断");
+                }
+            }));
+
             test($"chrome-tray-dialog-scale-{scale * 100}", () => AtScale(scale, () =>
             {
                 using var menu = new TrayPopupMenu();
+                menu.PrepareOfflinePreview();
                 Rectangle previous = Rectangle.Empty;
                 foreach (var command in Enum.GetValues<VaultCommand>())
                 {
@@ -226,13 +505,26 @@ internal static class ChromeUiVerification
                 }
 
                 Verify(new UiTheme.PromptForm("保存当前布局", "给这份布局起个名字", "双屏工作区", 120, false));
-                Verify(new CollectionDialog.OperationWindow("撤回上次收纳", "正在核对原路径、移回文件并恢复图标位置…",
-                    new LayoutStore(), () => new CollectionResult(0, 0, 0, 0, "", "", null, "")));
+                Verify(CollectionDialog.OperationWindow.CreatePreview());
                 var time = DateTimeOffset.UnixEpoch;
                 Verify(new CollectionDialog.UndoConfirmDialog(new UndoSummary("example", "双屏工作区", time, "示例文件夹", "示例清单", 3, 7)));
                 Verify(new CollectionDialog.ResumeConfirmDialog(new PendingCollectionOperation("example", "双屏工作区",
                     "rolling-back", time, "示例文件夹", "示例清单", 3, null)));
             }));
+
+            foreach (var (name, create) in new (string, Func<ChromeForm>)[]
+                { ("collection", CollectionDialog.CreatePreview), ("history", HistoricalRecovery.CreatePreview) })
+                test($"chrome-layout-{name}-{scale * 100}", () => AtScale(scale, () =>
+                {
+                    using var form = create();
+                    form.Show();
+                    CheckLayout(form);
+                    foreach (var tabs in Descendants(form).OfType<DarkTabs>())
+                    {
+                        tabs.SelectedIndex = 1;
+                        CheckLayout(form);
+                    }
+                }));
 
             test($"chrome-layout-and-four-guard-pages-{scale * 100}", () => AtScale(scale, () =>
             {
@@ -240,21 +532,31 @@ internal static class ChromeUiVerification
                 form.Show();
                 Require(form.CaptionHeight == form.Padding.Top && form.CaptionHeight == UiTheme.ScaleLogical(form, 49),
                     "主窗标题未缩放");
-                CheckLayout(form);
-                if (scale == 1F)
+                var normal = form.Size;
+                var minimum = new Size(UiTheme.ScaleLogical(form, 1080), UiTheme.ScaleLogical(form, 740));
+                Require(form.MinimumSize == minimum && normal == new Size(UiTheme.ScaleLogical(form, 1240), UiTheme.ScaleLogical(form, 840)),
+                    $"主窗 {normal} 或最小尺寸 {form.MinimumSize} 未独立缩放");
+                foreach (var size in new[] { normal, minimum })
                 {
-                    var normal = form.Size;
-                    form.Size = form.MinimumSize;
+                    form.Size = size == normal ? size : size - new Size(12, 12);
+                    Require(form.Size == size, $"主窗未遵守最小尺寸限制 {form.Size} / {size}");
+                    form.SelectWorkspaceTab(0);
                     CheckLayout(form);
-                    form.Size = normal;
-                }
-                form.SelectWorkspaceTab(1);
-                var panel = Descendants(form).OfType<WindowRescuePanel>().Single();
-                for (int i = 0; i < 4; i++)
-                {
-                    panel.SelectSubTab(i);
-                    Require(panel.ActiveSubTabIndex == i, "守护页未切换");
-                    CheckLayout(form);
+                    form.SelectWorkspaceTab(1);
+                    var panel = Descendants(form).OfType<WindowRescuePanel>().Single();
+                    var summary = Descendants(form).OfType<GuardSummary>().SelectMany(s => s.Controls.OfType<Label>()).ToList();
+                    foreach (var (text, color) in new[] { ("已记忆 3 个窗口", UiTheme.TextMuted), ("Ctrl+Alt+Shift+R", UiTheme.TextMuted),
+                        ("漂移 2", UiTheme.Amber), ("异常 2", UiTheme.Danger) })
+                        Require(summary.Any(label => label.Visible && label.Text == text && label.ForeColor == color), $"状态强调错误 {text}");
+                    for (int i = 0; i < 4; i++)
+                    {
+                        panel.SelectSubTab(i);
+                        Require(panel.ActiveSubTabIndex == i, "守护页未切换");
+                        if (i is 0 or 3)
+                            Require(Descendants(panel).OfType<Label>().Any(c => c.Visible && c.Text == "唤醒时还原手动改动" &&
+                                c.ForeColor == UiTheme.TextMuted), "缺少锁定基线说明");
+                        CheckLayout(form);
+                    }
                 }
             }));
         }
@@ -284,6 +586,14 @@ internal static class ChromeUiVerification
             }
             if (child is Label { AutoSize: true } label && label.GetPreferredSize(new Size(label.Width, 0)).Height > label.Height)
                 errors.Add($"标签高度不足 {label.Text}");
+            if (child is Label { AutoSize: false, Text.Length: > 0 } fixedLabel)
+            {
+                int width = Math.Max(1, fixedLabel.ClientSize.Width - fixedLabel.Padding.Horizontal);
+                int height = TextRenderer.MeasureText(fixedLabel.Text, fixedLabel.Font, new Size(width, int.MaxValue),
+                    TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + fixedLabel.Padding.Vertical;
+                if (height > fixedLabel.ClientSize.Height)
+                    errors.Add($"固定标签高度不足 {fixedLabel.Text} {fixedLabel.ClientSize} < {height}");
+            }
             if (child is ListView list && list.Columns.Cast<ColumnHeader>().Sum(c => c.Width) > list.ClientSize.Width)
                 errors.Add($"列表列宽超界 {list.Columns[0].Text}");
             if (child is ScrollableControl scroll && scroll.HorizontalScroll.Visible)
@@ -315,6 +625,56 @@ internal static class ChromeUiVerification
         finally { UiTheme.SetPreviewScaleForRender(previous); }
     }
 
+    // SW_MAXIMIZE/SW_RESTORE explicitly activate even a WS_EX_NOACTIVATE HWND.
+    // Veto HCBT_ACTIVATE only on this synchronous self-test thread. Never install
+    // a desktop-wide hook or switch focus back to a user's foreground window.
+    private sealed class TestThreadActivationGuard : IDisposable
+    {
+        private delegate nint HookProc(int code, nint wParam, nint lParam);
+        private static readonly HookProc Callback = (code, w, l) =>
+            code == 5 /* HCBT_ACTIVATE */ ? 1 : CallNextHookEx(0, code, w, l);
+        private readonly nint hook;
+
+        internal TestThreadActivationGuard()
+        {
+            hook = SetWindowsHookExW(5 /* WH_CBT */, Callback, 0, GetCurrentThreadId());
+            if (hook == 0) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        }
+
+        public void Dispose() => UnhookWindowsHookEx(hook);
+
+        [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+        [DllImport("user32.dll", SetLastError = true, ExactSpelling = true)]
+        private static extern nint SetWindowsHookExW(int id, HookProc proc, nint module, uint thread);
+        [DllImport("user32.dll")] private static extern nint CallNextHookEx(nint hook, int code, nint wParam, nint lParam);
+        [DllImport("user32.dll")] private static extern bool UnhookWindowsHookEx(nint hook);
+    }
+
+    private sealed class DpiProbeForm : ChromeForm
+    {
+        internal void Recreate() => RecreateHandle();
+    }
+
+    private static void SendDpiChange(Form form, int dpi)
+    {
+        var bounds = form.Bounds;
+        var rect = new[] { bounds.Left, bounds.Top, bounds.Left + bounds.Width * dpi / form.DeviceDpi,
+            bounds.Top + bounds.Height * dpi / form.DeviceDpi };
+        nint memory = Marshal.AllocHGlobal(sizeof(int) * rect.Length);
+        try
+        {
+            Marshal.Copy(rect, 0, memory, rect.Length);
+            SendMessage(form.Handle, 0x02E0 /* WM_DPICHANGED */, (dpi << 16) | dpi, memory);
+        }
+        finally { Marshal.FreeHGlobal(memory); }
+    }
+
+    private static nint Style(Form form, int index) => IntPtr.Size == 8 ?
+        GetWindowLongPtr(form.Handle, index) : GetWindowLong32(form.Handle, index);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern nint GetWindowLongPtr(nint hwnd, int index);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong32(nint hwnd, int index);
+    [DllImport("user32.dll")] private static extern bool EnableWindow(nint hwnd, bool enable);
+    [DllImport("user32.dll")] private static extern nint GetActiveWindow();
     private static uint GdiCount() => GetGuiResources(GetCurrentProcess(), 0);
     [DllImport("user32.dll")] private static extern nint SendMessage(nint hwnd, int msg, nint wParam, nint lParam);
     [DllImport("user32.dll")] private static extern uint GetGuiResources(nint process, uint flag);

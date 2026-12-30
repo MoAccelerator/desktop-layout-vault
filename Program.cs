@@ -10,6 +10,21 @@ internal static class Program
     private static int Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
+        // Offline requests take precedence even if a conflicting live command was supplied.
+        if (HasArg(args, "--self-test"))
+        {
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+            return Verification.Run();
+        }
+        string[] previews = ["--render-preview", "--render-rescue-preview", "--render-drift-preview",
+            "--render-collection-preview", "--render-history-preview", "--render-tray-menu-preview", "--render-dialog-preview"];
+        foreach (var flag in previews)
+        {
+            int index = IndexOfArg(args, flag);
+            if (index < 0) continue;
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+            return index + 1 < args.Length ? RenderPreview(args, flag, Path.GetFullPath(args[index + 1])) : 1;
+        }
         bool startup = HasArg(args, "--startup");
         if (HasArg(args, "--exit-running"))
         {
@@ -27,14 +42,6 @@ internal static class Program
                 TryWriteStoreError("autostart-error.txt", ex.ToString());
                 return 1;
             }
-        }
-        if (HasArg(args, "--self-test")) return Verification.Run();
-        string[] previews = ["--render-preview", "--render-rescue-preview", "--render-drift-preview",
-            "--render-collection-preview", "--render-history-preview", "--render-tray-menu-preview", "--render-dialog-preview"];
-        foreach (var flag in previews)
-        {
-            int index = IndexOfArg(args, flag);
-            if (index >= 0) return index + 1 < args.Length ? RenderPreview(args, flag, Path.GetFullPath(args[index + 1])) : 1;
         }
         if (HasArg(args, "--diagnose") || HasArg(args, "--verify-restore"))
         {
@@ -124,6 +131,14 @@ internal static class Program
         DirectoryInfo? isolated = null;
         try
         {
+            // Synthetic previews never need to open an existing store. Only an explicitly
+            // requested layout can use the caller's configured, isolated collection source.
+            int source = flag == "--render-collection-preview" ? IndexOfArg(args, "--collection-source") : -1;
+            if (string.IsNullOrWhiteSpace(home) || source < 0)
+            {
+                isolated = Directory.CreateTempSubdirectory("dlv-render-");
+                Environment.SetEnvironmentVariable("DESKTOP_LAYOUT_VAULT_HOME", isolated.FullName);
+            }
             float scale = ParsePreviewScale(args);
             UiTheme.SetPreviewScaleForRender(scale);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -132,7 +147,8 @@ internal static class Program
                 case "--render-tray-menu-preview":
                     using (var menu = new TrayPopupMenu())
                     {
-                        menu.UpdateStatus(12, 2, 1, "Ctrl + Alt + R", false);
+                        menu.PrepareOfflinePreview();
+                        menu.UpdateStatus(3, 2, 2, "Ctrl+Alt+Shift+R", false);
                         menu.SetHighlight(VaultCommand.Restore);
                         menu.SavePreviewPng(path);
                         Report(menu, new { menu.StatusText, menu.CanUndo, menu.RescueShortcut, Highlighted = menu.Highlighted?.ToString() });
@@ -151,22 +167,19 @@ internal static class Program
                     HistoricalRecovery.RenderPreview(path);
                     break;
                 case "--render-collection-preview":
-                    int index = IndexOfArg(args, "--collection-source");
                     CollectionPreset? preset = null;
-                    if (index >= 0)
+                    if (source >= 0)
                     {
-                        if (string.IsNullOrWhiteSpace(home) || index + 1 >= args.Length)
+                        if (string.IsNullOrWhiteSpace(home) || source + 1 >= args.Length
+                            || string.IsNullOrWhiteSpace(args[source + 1]) || args[source + 1].StartsWith("--", StringComparison.Ordinal))
                             throw new ArgumentException("预览指定布局需要设置隔离数据目录和布局 ID。");
                         var store = new LayoutStore();
                         using var dataLock = AcquireDataMutex(store.RootPath);
-                        preset = CollectionProjection.FromSaved(store.LoadAll().Single(layout => layout.Id == args[index + 1]));
+                        preset = CollectionProjection.FromSaved(store.LoadAll().Single(layout => layout.Id == args[source + 1]));
                     }
                     CollectionDialog.RenderPreview(path, preset);
                     break;
                 default:
-                    // Even an invocation without a configured home must never use the live data store.
-                    isolated = Directory.CreateTempSubdirectory("dlv-render-");
-                    Environment.SetEnvironmentVariable("DESKTOP_LAYOUT_VAULT_HOME", isolated.FullName);
                     int tab = flag == "--render-rescue-preview" ? 1 : 0;
                     int subTab = IndexOfArg(args, "--rescue-subtab");
                     if (subTab >= 0 && subTab + 1 < args.Length && int.TryParse(args[subTab + 1], out int requested))
@@ -189,6 +202,7 @@ internal static class Program
                 Environment.SetEnvironmentVariable("DESKTOP_LAYOUT_VAULT_HOME", home);
                 isolated.Delete(recursive: true);
             }
+            UiTheme.ReleaseResources();
         }
 
         void Report(ChromeForm window, object details)

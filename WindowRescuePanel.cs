@@ -5,6 +5,47 @@ using System.Runtime.InteropServices;
 
 namespace DesktopLayoutVault;
 
+/// <summary>Independent text runs keep healthy counts and shortcuts neutral when another run raises an alert.</summary>
+internal sealed class GuardSummary : FlowLayoutPanel
+{
+    private readonly Label[] parts;
+    private ((string, Color) First, (string, Color)? Second, (string, Color)? Third) last;
+
+    internal GuardSummary(Font font)
+    {
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        Margin = Padding.Empty;
+        parts = new Label[5];
+        for (int i = 0; i < parts.Length; i++)
+        {
+            var label = UiTheme.MakeLabel(i % 2 == 0 ? "" : "·", font, UiTheme.TextMuted);
+            label.Click += (_, e) => OnClick(e);
+            parts[i] = label;
+            Controls.Add(label);
+        }
+    }
+
+    internal static (string, Color) Drift(int count) => ($"漂移 {count}", count > 0 ? UiTheme.Amber : UiTheme.TextMuted);
+    internal static (string, Color) Anomalies(int count) => ($"异常 {count}", count > 0 ? UiTheme.Danger : UiTheme.TextMuted);
+
+    internal void Set((string, Color) first, (string, Color)? second = null, (string, Color)? third = null)
+    {
+        if (last == (first, second, third)) return;
+        last = (first, second, third);
+        SuspendLayout();
+        try
+        {
+            (parts[0].Text, parts[0].ForeColor) = first;
+            parts[1].Visible = parts[2].Visible = second.HasValue;
+            if (second.HasValue) (parts[2].Text, parts[2].ForeColor) = second.Value;
+            parts[3].Visible = parts[4].Visible = third.HasValue;
+            if (third.HasValue) (parts[4].Text, parts[4].ForeColor) = third.Value;
+        }
+        finally { ResumeLayout(); }
+    }
+}
+
 /// <summary>
 /// Dark Cyber-Teal unified control panel for Layer 2 (Window Drift Guard & Presets) and Layer 1 (Anomaly Rescue).
 /// Uses UiTheme cached fonts exclusively (zero local Font allocations) and scales cleanly across DPI levels.
@@ -13,6 +54,7 @@ internal sealed class WindowRescuePanel : UserControl
 {
     private const int RowHeight = 54;
     private const string BaselineHint = "锁定后暂停学习手动拖动，唤醒时按基线还原。仍可手动记录和更新位置。";
+    private const string BaselineNote = "唤醒时还原手动改动";
 
     private readonly WindowRescueController controller;
     private readonly Func<WindowRescueSettings, bool> saveAndApplyRescueSettings;
@@ -22,7 +64,7 @@ internal sealed class WindowRescuePanel : UserControl
 
     // Top control card
     private readonly StatusPill guardBadge = new("运行中", UiTheme.Accent);
-    private readonly Label summaryLabel = UiTheme.MakeLabel("", UiTheme.Body, UiTheme.TextMuted);
+    private readonly GuardSummary summaryLabel = new(UiTheme.Body);
     private readonly VaultButton scanButton = new("立即扫描");
     private readonly VaultButton captureBaselineButton = new("记录当前窗口位置", icon: VaultCommand.Capture);
     private readonly VaultButton restoreAllButton = new("一键归位与召回", ButtonKind.Primary, VaultCommand.Restore);
@@ -118,8 +160,8 @@ internal sealed class WindowRescuePanel : UserControl
         this.dialogOwner = dialogOwner ?? throw new ArgumentNullException(nameof(dialogOwner));
 
         SuspendLayout();
-        AutoScaleDimensions = new SizeF(96F, 96F);
-        AutoScaleMode = AutoScaleMode.Dpi;
+        // The containing ChromeForm owns the 96-DPI design baseline, including hidden tabs.
+        AutoScaleMode = AutoScaleMode.Inherit;
         BackColor = UiTheme.Background;
         ForeColor = UiTheme.Text;
         Font = UiTheme.Body;
@@ -245,13 +287,13 @@ internal sealed class WindowRescuePanel : UserControl
         {
             guardBadge.Set("已暂停", UiTheme.TextMuted);
         }
-        else if (controller.IsGameModeActive)
-        {
-            guardBadge.Set("游戏静默保护中", UiTheme.Violet);
-        }
         else if (controller.PositionGuard.IsDisplayOffOrLocked)
         {
             guardBadge.Set("息屏或锁屏中", UiTheme.Sky);
+        }
+        else if (controller.IsGameModeActive)
+        {
+            guardBadge.Set("游戏静默保护中", UiTheme.Violet);
         }
         else
         {
@@ -259,13 +301,11 @@ internal sealed class WindowRescuePanel : UserControl
                 guard.Enabled ? "仅防漂移" : "仅异常守护", UiTheme.Accent);
         }
 
-        string summaryText = controller.PositionGuard.IsDisplayOffOrLocked && anyEnabled
-            ? "已暂停学习窗口位置"
-            : $"已记忆 {tracked} 个窗口    ·    漂移 {drifted}    ·    异常 {anomalies}";
-        summaryLabel.ForeColor = (anomalies > 0 || drifted > 0) && !controller.PositionGuard.IsDisplayOffOrLocked
-            ? UiTheme.Amber : UiTheme.TextMuted;
-        if (!StringComparer.Ordinal.Equals(summaryLabel.Text, summaryText))
-            summaryLabel.Text = summaryText;
+        if (controller.PositionGuard.IsDisplayOffOrLocked && anyEnabled)
+            summaryLabel.Set(("已暂停学习窗口位置", UiTheme.TextMuted));
+        else
+            summaryLabel.Set(($"已记忆 {tracked} 个窗口", UiTheme.TextMuted),
+                GuardSummary.Drift(drifted), GuardSummary.Anomalies(anomalies));
 
         restoreAllButton.Enabled = anomalies > 0 || drifted > 0;
         undoRestoreButton.Enabled = controller.PositionGuard.HasUndoBatch;
@@ -469,7 +509,8 @@ internal sealed class WindowRescuePanel : UserControl
     private Control BuildDriftTab()
     {
         var page = Stack(UiTheme.Card, 2, 1);
-        var filters = Inline(UiTheme.Card, onlyDriftedToggle, lockBaselineToggle);
+        var filters = Inline(UiTheme.Card, onlyDriftedToggle, lockBaselineToggle,
+            UiTheme.MakeLabel(BaselineNote, UiTheme.Small, UiTheme.TextMuted));
         lockBaselineToggle.Margin = new Padding(24, 0, 0, 0);
         panelTips.SetToolTip(lockBaselineToggle, BaselineHint);
         page.Controls.Add(Bar(UiTheme.Card, filters, driftTopologyHint, new Padding(0, 2, 0, 10)), 0, 0);
@@ -592,7 +633,7 @@ internal sealed class WindowRescuePanel : UserControl
         return page;
     }
 
-    private static Control BuildPolicyCard(string title, string subtitle, ToggleSwitch[] switches, Control? editor = null)
+    private Control BuildPolicyCard(string title, string subtitle, ToggleSwitch[] switches, Control? editor = null)
     {
         var card = SectionCard(last: false);
         var grid = Stack(card.BackColor, 3, 2);
@@ -615,7 +656,15 @@ internal sealed class WindowRescuePanel : UserControl
             toggle.Anchor = AnchorStyles.Left;
             toggle.Margin = Padding.Empty;
             if (i == 0) toggle.Font = UiTheme.BodyBold;
-            rows.Controls.Add(toggle, 0, i);
+            if (toggle == posLockBaselineToggle)
+            {
+                var note = UiTheme.MakeLabel(BaselineNote, UiTheme.Small, UiTheme.TextMuted);
+                var stack = Inline(card.BackColor, toggle, note);
+                stack.FlowDirection = FlowDirection.TopDown;
+                note.Margin = new Padding(46, 0, 0, 0);
+                rows.Controls.Add(stack, 0, i);
+            }
+            else rows.Controls.Add(toggle, 0, i);
         }
         if (editor is not null)
         {
@@ -1175,7 +1224,8 @@ internal sealed class WindowRescuePanel : UserControl
         int line = UiTheme.ScaleLogical(this, 20);
         var titleRect = new Rectangle(e.Bounds.X + padX, e.Bounds.Y + e.Bounds.Height / 2 - line, e.Bounds.Width - padX * 2, line);
         if (titleRect.Width <= 0) return;
-        TextRenderer.DrawText(e.Graphics, preset.Name, UiTheme.BodyBold, titleRect, UiTheme.Text, CellText);
+        var fonts = UiTheme.For(presetsList);
+        TextRenderer.DrawText(e.Graphics, preset.Name, fonts.BodyBold, titleRect, UiTheme.Text, CellText);
 
         string currentTopo = controller.PositionGuard.CurrentTopologyKey;
         bool topoMatches = StringComparer.Ordinal.Equals(preset.TopologyKey, currentTopo);
@@ -1185,14 +1235,14 @@ internal sealed class WindowRescuePanel : UserControl
         if (!string.IsNullOrEmpty(currentTopo))
         {
             string tag = topoMatches ? "屏幕匹配" : "需跨屏适配";
-            int tagWidth = TextRenderer.MeasureText(e.Graphics, tag, UiTheme.SmallBold,
+            int tagWidth = TextRenderer.MeasureText(e.Graphics, tag, fonts.SmallBold,
                 new Size(int.MaxValue, line), CellText).Width;
-            TextRenderer.DrawText(e.Graphics, tag, UiTheme.SmallBold, metaRect,
+            TextRenderer.DrawText(e.Graphics, tag, fonts.SmallBold, metaRect,
                 topoMatches ? UiTheme.Accent : UiTheme.Amber, CellText | TextFormatFlags.Right);
             metaRect.Width -= tagWidth + padX;
         }
         if (metaRect.Width > 0)
-            TextRenderer.DrawText(e.Graphics, meta, UiTheme.Small, metaRect, UiTheme.TextMuted, CellText);
+            TextRenderer.DrawText(e.Graphics, meta, fonts.Small, metaRect, UiTheme.TextMuted, CellText);
     }
 
     private void PopulateWindowsList()
@@ -1469,7 +1519,7 @@ internal sealed class WindowRescuePanel : UserControl
             e.Graphics.FillRectangle(fill, e.Bounds);
             var bounds = Rectangle.Inflate(e.Bounds, -UiTheme.ScaleLogical(this, 10), 0);
             if (bounds.Width > 0)
-                TextRenderer.DrawText(e.Graphics, e.Header?.Text ?? "", UiTheme.SmallBold, bounds, UiTheme.TextMuted, CellText);
+                TextRenderer.DrawText(e.Graphics, e.Header?.Text ?? "", UiTheme.For(this).SmallBold, bounds, UiTheme.TextMuted, CellText);
             using var line = new Pen(UiTheme.Border);
             e.Graphics.DrawLine(line, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
         }
@@ -1485,6 +1535,7 @@ internal sealed class WindowRescuePanel : UserControl
             if (bounds.Width <= 0) return;
 
             string text = e.SubItem.Text;
+            var fonts = UiTheme.For(this);
             if (mode != ListMode.History && col == 0)
             {
                 DrawStatus(e.Graphics, bounds, text, ResolveRowStatusColor(e.Item.Tag));
@@ -1493,19 +1544,19 @@ internal sealed class WindowRescuePanel : UserControl
             if (mode != ListMode.History && col == 4)
             {
                 bool drifted = e.Item.Tag is WindowDriftEvaluation { Status: WindowDriftStatus.Drifted };
-                DrawWrapped(e.Graphics, bounds, text, drifted ? UiTheme.Mono : UiTheme.Small,
+                DrawWrapped(e.Graphics, bounds, text, drifted ? fonts.Mono : fonts.Small,
                     drifted ? UiTheme.Amber : UiTheme.TextMuted);
                 return;
             }
             if (mode == ListMode.History && col is 1 or 3)
             {
-                DrawWrapped(e.Graphics, bounds, text, UiTheme.Small, UiTheme.TextMuted);
+                DrawWrapped(e.Graphics, bounds, text, fonts.Small, UiTheme.TextMuted);
                 return;
             }
 
             bool numeric = mode == ListMode.History ? col is 0 or 4 : col is 2 or 3;
-            var firstFont = numeric ? UiTheme.Mono : UiTheme.BodyBold;
-            var secondFont = numeric ? UiTheme.Mono : UiTheme.Small;
+            var firstFont = numeric ? fonts.Mono : fonts.BodyBold;
+            var secondFont = numeric ? fonts.Mono : fonts.Small;
             var color = mode == ListMode.History && col == 5 ? ResolveRowStatusColor(e.Item.Tag) : UiTheme.Text;
             int split = text.IndexOf('\n');
             if (split < 0)
@@ -1525,14 +1576,15 @@ internal sealed class WindowRescuePanel : UserControl
         {
             int padding = UiTheme.ScaleLogical(this, 8);
             int height = UiTheme.ScaleLogical(this, 24);
-            int width = TextRenderer.MeasureText(graphics, text, UiTheme.SmallBold, new Size(int.MaxValue, height), CellText).Width;
+            var font = UiTheme.For(this).SmallBold;
+            int width = TextRenderer.MeasureText(graphics, text, font, new Size(int.MaxValue, height), CellText).Width;
             var badge = new Rectangle(bounds.X, bounds.Y + (bounds.Height - height) / 2,
                 Math.Min(bounds.Width, width + padding * 2), height);
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
             using var path = UiTheme.RoundedRect(badge, UiTheme.ScaleLogical(this, 6));
             using var fill = new SolidBrush(UiTheme.Blend(UiTheme.Card, color, 0.12F));
             graphics.FillPath(fill, path);
-            TextRenderer.DrawText(graphics, text, UiTheme.SmallBold, badge, color, CellText | TextFormatFlags.HorizontalCenter);
+            TextRenderer.DrawText(graphics, text, font, badge, color, CellText | TextFormatFlags.HorizontalCenter);
         }
 
         private static void DrawWrapped(Graphics graphics, Rectangle bounds, string text, Font font, Color color)
@@ -1600,7 +1652,7 @@ internal sealed class WindowRescuePanel : UserControl
             string text = box.Items[e.Index]?.ToString() ?? "";
             var rect = Rectangle.Inflate(e.Bounds, -UiTheme.ScaleLogical(box, 8), 0);
             if (rect.Width > 0)
-                TextRenderer.DrawText(e.Graphics, text, UiTheme.Body, rect, selected ? UiTheme.Text : UiTheme.TextMuted, CellText);
+                TextRenderer.DrawText(e.Graphics, text, box.Font, rect, selected ? UiTheme.Text : UiTheme.TextMuted, CellText);
         };
         UiTheme.UseDarkScrollbars(box);
         return box;
@@ -1655,7 +1707,7 @@ internal sealed class WindowRescuePanel : UserControl
             Color parent = Parent?.BackColor ?? UiTheme.Card;
             e.Graphics.Clear(parent);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            var bounds = new RectangleF(0.5F, 0.5F, Width - 1.5F, Height - 1.5F);
+            var bounds = new RectangleF(0.5F, 0.5F, Width - 1F, Height - 1F);
             using var path = UiTheme.RoundedRect(bounds, Height / 2F);
             using (var fill = new SolidBrush(UiTheme.Blend(parent, pillColor, 0.11F))) e.Graphics.FillPath(fill, path);
             using (var pen = new Pen(UiTheme.Blend(parent, pillColor, 0.32F))) e.Graphics.DrawPath(pen, path);
@@ -1842,7 +1894,7 @@ internal sealed class WindowRescuePanel : UserControl
             Color parent = Parent?.BackColor ?? UiTheme.Card;
             e.Graphics.Clear(parent);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            var bounds = new RectangleF(0.5F, 0.5F, Width - 1.5F, Height - 1.5F);
+            var bounds = new RectangleF(0.5F, 0.5F, Width - 1F, Height - 1F);
             using var path = UiTheme.RoundedRect(bounds, UiTheme.ScaleLogical(this, 8));
             Color fillCol = recording ? UiTheme.Blend(UiTheme.Surface, UiTheme.Accent, 0.14F) : UiTheme.Surface;
             Color borderCol = recording || Focused ? UiTheme.Accent : hasUnappliedDraft ? UiTheme.Sky : UiTheme.Border;
@@ -1853,7 +1905,7 @@ internal sealed class WindowRescuePanel : UserControl
                 ? "请按下组合键，Esc 取消"
                 : string.IsNullOrEmpty(draftHotkey) ? "点击录制快捷键" : draftHotkey;
             Color textCol = recording ? UiTheme.AccentHover : string.IsNullOrEmpty(draftHotkey) ? UiTheme.TextDim : UiTheme.Text;
-            Font font = recording || string.IsNullOrEmpty(draftHotkey) ? UiTheme.Small : UiTheme.Mono;
+            Font font = recording || string.IsNullOrEmpty(draftHotkey) ? UiTheme.For(this).Small : Font;
             var textRect = Rectangle.Inflate(ClientRectangle, -UiTheme.ScaleLogical(this, 10), 0);
             TextRenderer.DrawText(e.Graphics, display, font, textRect, textCol,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);

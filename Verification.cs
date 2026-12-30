@@ -437,6 +437,7 @@ internal static class Verification
             Environment.SetEnvironmentVariable("DESKTOP_LAYOUT_VAULT_HOME", previousHome);
             try { if (Directory.Exists(workspace)) Directory.Delete(workspace, recursive: true); }
             catch (Exception) { /* Best-effort temporary workspace cleanup. */ }
+            UiTheme.ReleaseResources();
         }
 
         int failures = results.Count(result => !result.Passed);
@@ -448,9 +449,10 @@ internal static class Verification
             Failed = failures,
             StartedAt = startedAt,
             FinishedAt = DateTimeOffset.UtcNow,
-            TestDirectory = workspace,
+            TestDirectory = Path.GetFileName(workspace),
             WorkspaceCleaned = !Directory.Exists(workspace),
             LiveDesktopModified = false,
+            NativeTestWindowsNote = "LiveDesktopModified 仅指真实桌面图标与用户窗口。原生最大化测试只使用零不透明度的临时 WS_EX_NOACTIVATE 测试窗，不激活窗口，也不操作用户窗口。",
             Checks = results
         };
         try

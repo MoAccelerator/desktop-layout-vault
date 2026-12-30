@@ -1,4 +1,4 @@
-using Microsoft.Win32;
+using SystemEvents = Microsoft.Win32.SystemEvents;
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 
@@ -15,7 +15,7 @@ internal sealed class MainForm : ChromeForm
     private readonly WindowRescuePanel rescuePanel;
     private readonly TopNavTab layoutsNavTab = new("桌面图标布局", VaultCommand.Open);
     private readonly TopNavTab rescueNavTab = new("窗口守护与防漂移", VaultCommand.Guard);
-    private readonly Label navGuardSummary = UiTheme.MakeLabel("", UiTheme.Small, UiTheme.TextMuted);
+    private readonly GuardSummary navGuardSummary = new(UiTheme.Small);
     private readonly Panel layoutsPage = new() { Dock = DockStyle.Fill, BackColor = UiTheme.Background, Margin = Padding.Empty };
     private readonly bool isRenderPreview;
     private static readonly string VersionLabel = "v" + typeof(MainForm).Assembly.GetName().Version?.ToString(3);
@@ -119,8 +119,6 @@ internal sealed class MainForm : ChromeForm
     private int heartbeatPending;
     private string lastRescueNavText = "";
     private bool lastRescueNavAlert;
-    private string lastNavSummaryText = "";
-    private Color lastNavSummaryColor = Color.Empty;
     private DateTime? exitRequestedAt;
 
     public MainForm(bool isRenderPreview = false, bool startOnRescueTab = false, int initialRescueSubTab = 0)
@@ -584,7 +582,7 @@ internal sealed class MainForm : ChromeForm
         trayMenu.CommandInvoked += ExecuteTrayCommand;
         tray.MouseUp += (_, e) =>
         {
-            if (e.Button != MouseButtons.Right || exiting) return;
+            if (e.Button != MouseButtons.Right || !CanUseTrayMenu()) return;
             UpdateRescueTrayMenu();
             trayMenu.ShowAt(Cursor.Position);
         };
@@ -593,13 +591,32 @@ internal sealed class MainForm : ChromeForm
         tray.Visible = true;
     }
 
+    private bool CanUseTrayMenu()
+    {
+        if (exiting) return false;
+        if (FindVisibleModalDialog() is { } modal)
+        {
+            trayMenu?.Dismiss();
+            modal.BringToFront();
+            modal.Activate();
+            return false;
+        }
+        if (!busy) return true;
+        trayMenu?.Dismiss();
+        RequestShowWindow();
+        return false;
+    }
+
     private void ExecuteTrayCommand(VaultCommand command)
     {
+        // Recheck when a command is invoked: a modal loop may have started since the menu opened.
+        if (!CanUseTrayMenu()) return;
         switch (command)
         {
             case VaultCommand.Open: RequestShowWindow(0); return;
             case VaultCommand.Guard: RequestShowWindow(1); return;
-            case VaultCommand.Exit: ExitApp(); return;
+            // Let the popup finish dispatching mouse/keyboard input before disposing it.
+            case VaultCommand.Exit: BeginInvoke(() => ExitApp()); return;
         }
 
         Run(() =>
@@ -1014,7 +1031,7 @@ internal sealed class MainForm : ChromeForm
     private SavedLayout LoadPreferredLayout(string key)
     {
         if (!settings.PreferredLayouts.TryGetValue(key, out var id))
-            throw new InvalidOperationException("尚未为当前屏幕组合指定默认布局。请选择一份布局，点击“设为此屏幕组合的默认”。");
+            throw new InvalidOperationException($"尚未为当前屏幕组合指定默认布局。请选择一份布局，点击“{prefer.Text}”。");
         var layout = store.LoadAll().FirstOrDefault(s => s.Id == id) ?? throw new InvalidOperationException("默认布局文件不存在，请重新指定。");
         if (layout.Kind == "historical-candidate") throw new InvalidOperationException("尚未确认的历史候选不能自动恢复，请先手动核对并保存为正式布局。");
         return layout;
@@ -1291,9 +1308,10 @@ internal sealed class MainForm : ChromeForm
         {
             // Only exceptions (Explorer not ready, display still settling) are treated as transient.
             Log($"自动恢复第 {autoRestoreAttempts} 次未完成：{e}");
+            string message = OperationMessage(e);
             if (autoRestoreAttempts < MaxAutoRestoreAttempts)
             {
-                SetStatus($"自动恢复暂未完成，3 秒后重试（{autoRestoreAttempts}/{MaxAutoRestoreAttempts - 1}）：{e.Message}");
+                SetStatus($"自动恢复暂未完成，3 秒后重试（{autoRestoreAttempts}/{MaxAutoRestoreAttempts - 1}）：{message}");
                 autoRestoreRetry.Stop();
                 autoRestoreRetry.Start();
                 return;
@@ -1302,8 +1320,8 @@ internal sealed class MainForm : ChromeForm
             topology = key;
             pendingAutoRestoreKey = null;
             autoRestoreAttempts = 0;
-            SetStatus("自动恢复未完成，已停止重试：" + e.Message);
-            ShowTrayTip("自动恢复未完成", "请打开布局保险箱手动检查并恢复。" + e.Message, ToolTipIcon.Warning);
+            SetStatus("自动恢复未完成，已停止重试：" + message);
+            ShowTrayTip("自动恢复未完成", "请打开布局保险箱手动检查并恢复。" + message, ToolTipIcon.Warning);
         }
     }
 
@@ -1379,6 +1397,11 @@ internal sealed class MainForm : ChromeForm
     #endregion
 
     #region Infrastructure
+    // NativeDesktop's grid preflight still quotes the legacy button caption.
+    // Translate only the displayed message and keep the original exception in the log.
+    private string OperationMessage(Exception error) =>
+        error.Message.Replace("“应用当前屏幕并收纳外屏”", $"“{collectOffscreen.Text}”", StringComparison.Ordinal);
+
     private void Run(Action action, bool interactive = true)
     {
         if (busy) return;
@@ -1390,10 +1413,11 @@ internal sealed class MainForm : ChromeForm
         try { action(); }
         catch (Exception e)
         {
-            SetStatus("操作未完成：" + e.Message);
+            string message = OperationMessage(e);
+            SetStatus("操作未完成：" + message);
             Log(e.ToString());
-            if (interactive) VaultDialog.Show(DialogOwner, e.Message, "操作未完成", DialogKind.Warning);
-            else ShowTrayTip("布局保险箱需要留意", e.Message, ToolTipIcon.Warning);
+            if (interactive) VaultDialog.Show(DialogOwner, message, "操作未完成", DialogKind.Warning);
+            else ShowTrayTip("布局保险箱需要留意", message, ToolTipIcon.Warning);
         }
         finally
         {
@@ -1439,7 +1463,7 @@ internal sealed class MainForm : ChromeForm
 
     private void RequestShowWindow(int? workspaceTab = null)
     {
-        if (IsDisposed) return;
+        if (exiting || IsDisposed) return;
         if (workspaceTab is not null) pendingShowTab = workspaceTab;
         if (!IsHandleCreated)
         {
@@ -1468,7 +1492,7 @@ internal sealed class MainForm : ChromeForm
 
     private void ShowWindow(int? workspaceTab = null)
     {
-        if (showingWindow || IsDisposed) return;
+        if (exiting || showingWindow || IsDisposed) return;
         showingWindow = true;
         lastUiStage = "show-window";
         try
@@ -1529,31 +1553,46 @@ internal sealed class MainForm : ChromeForm
 
     private void EnsureVisibleOnAnyScreen()
     {
-        if (WindowState == FormWindowState.Maximized) return;
-        Rectangle current = WindowState == FormWindowState.Minimized ? RestoreBounds : Bounds;
-        Rectangle[] areas = Screen.AllScreens.Select(s => s.WorkingArea).ToArray();
-        Rectangle primary = (Screen.PrimaryScreen ?? Screen.AllScreens.FirstOrDefault())?.WorkingArea
+        Screen[] screens = Screen.AllScreens;
+        Rectangle primary = (Screen.PrimaryScreen ?? screens.FirstOrDefault())?.WorkingArea
             ?? new Rectangle(0, 0, 1280, 800);
-        if (ComputeSafeVisibleBounds(current, MinimumSize, areas, primary) is { } adjusted)
-            SetBounds(adjusted.X, adjusted.Y, adjusted.Width, adjusted.Height);
+        EnsureVisibleOnAnyScreen(screens.Select(s => s.WorkingArea).ToArray(), primary);
+    }
+
+    internal void EnsureVisibleOnAnyScreen(IReadOnlyList<Rectangle> areas, Rectangle primary)
+    {
+        var state = WindowState;
+        Rectangle normal = state == FormWindowState.Normal ? Bounds : RestoreBounds;
+        Rectangle? maximized = state == FormWindowState.Maximized ? Bounds : null;
+        if (ComputeSafeVisibleBounds(normal, MinimumSize, areas, primary, maximized) is not { } adjusted) return;
+
+        // A maximized HWND can be on-screen even though its restore rectangle was left on a disconnected display.
+        if (state != FormWindowState.Normal) WindowState = FormWindowState.Normal;
+        Bounds = adjusted;
+        if (state == FormWindowState.Maximized) WindowState = FormWindowState.Maximized;
     }
 
     /// <summary>
-    /// Returns null when current bounds already intersect at least one screen working area by >= 120x80px
+    /// Returns null when both normal and (if applicable) maximized bounds intersect a working area by >= 120x80px
     /// (preserving negative-coordinate secondary monitor positions); otherwise returns centered primary bounds.
     /// </summary>
     internal static Rectangle? ComputeSafeVisibleBounds(
         Rectangle current,
         Size minimumSize,
         IReadOnlyList<Rectangle> workingAreas,
-        Rectangle primaryWorkingArea)
+        Rectangle primaryWorkingArea,
+        Rectangle? maximizedBounds = null)
     {
-        foreach (Rectangle area in workingAreas)
+        bool IsOnScreen(Rectangle bounds)
         {
-            Rectangle overlap = Rectangle.Intersect(current, area);
-            if (overlap.Width >= 120 && overlap.Height >= 80)
-                return null;
+            foreach (Rectangle area in workingAreas)
+            {
+                Rectangle overlap = Rectangle.Intersect(bounds, area);
+                if (overlap.Width >= 120 && overlap.Height >= 80) return true;
+            }
+            return false;
         }
+        if (IsOnScreen(current) && (!maximizedBounds.HasValue || IsOnScreen(maximizedBounds.Value))) return null;
         Rectangle work = primaryWorkingArea.Width > 0 && primaryWorkingArea.Height > 0
             ? primaryWorkingArea
             : new Rectangle(0, 0, 1280, 800);
@@ -1618,27 +1657,20 @@ internal sealed class MainForm : ChromeForm
         WindowPositionGuardSettings guard = rescueController.PositionGuard.GuardSettings;
         HotkeyState hk = rescueController.CurrentHotkeyState;
         bool anyEnabled = current.Enabled || guard.Enabled;
-        string guardText = !anyEnabled ? "窗口守护已暂停"
+        string? state = !anyEnabled ? "窗口守护已暂停"
+            : rescueController.PositionGuard.IsDisplayOffOrLocked ? "窗口守护 · 息屏或锁屏中"
             : rescueController.IsGameModeActive ? "窗口守护 · 游戏静默中"
-            : alerts > 0 ? $"漂移 {drifted} · 异常 {anomalies}"
-            : $"窗口守护 · 已记忆 {rescueController.PositionGuard.TrackedCount} 窗";
-        string hkText = string.IsNullOrEmpty(hk.Hotkey) ? "未设快捷键"
-            : hk.Status == HotkeyStatus.Conflict ? $"{hk.Hotkey}（冲突）"
-            : hk.Hotkey;
-        string summaryText = $"{guardText} · {hkText}";
-        Color summaryColor = alerts > 0 ? UiTheme.Amber
-            : hk.Status == HotkeyStatus.Conflict ? UiTheme.Danger
-            : anyEnabled ? UiTheme.TextMuted : UiTheme.TextDim;
-        if (!StringComparer.Ordinal.Equals(lastNavSummaryText, summaryText))
+            : alerts == 0 ? $"窗口守护 · 已记忆 {rescueController.PositionGuard.TrackedCount} 窗"
+            : null;
+        var shortcut = hk.Status switch
         {
-            lastNavSummaryText = summaryText;
-            navGuardSummary.Text = summaryText;
-        }
-        if (lastNavSummaryColor != summaryColor)
-        {
-            lastNavSummaryColor = summaryColor;
-            navGuardSummary.ForeColor = summaryColor;
-        }
+            HotkeyStatus.Conflict => ($"{hk.Hotkey}（冲突）", UiTheme.Danger),
+            HotkeyStatus.Invalid => ("快捷键无效", UiTheme.Danger),
+            HotkeyStatus.Error => ("快捷键注册失败", UiTheme.Danger),
+            _ => (string.IsNullOrEmpty(hk.Hotkey) ? "未设快捷键" : hk.Hotkey, UiTheme.TextMuted)
+        };
+        if (state is not null) navGuardSummary.Set((state, UiTheme.TextMuted), shortcut);
+        else navGuardSummary.Set(GuardSummary.Drift(drifted), GuardSummary.Anomalies(anomalies), shortcut);
 
         UpdateRescueTrayMenu();
         if (isRenderPreview && activeWorkspaceTab == 1)
@@ -1656,9 +1688,10 @@ internal sealed class MainForm : ChromeForm
     {
         if (trayMenu is null) return;
         var guard = rescueController.PositionGuard;
+        var hk = rescueController.CurrentHotkeyState;
         trayMenu.UpdateStatus(guard.TrackedCount, guard.DriftedCount, rescueController.AnomalyCount,
-            rescueController.CurrentHotkeyState.Hotkey, guard.HasUndoBatch,
-            rescueController.Settings.Enabled || guard.GuardSettings.Enabled, rescueController.IsGameModeActive);
+            hk.Hotkey, guard.HasUndoBatch, rescueController.Settings.Enabled || guard.GuardSettings.Enabled,
+            rescueController.IsGameModeActive, hk.Status, guard.IsDisplayOffOrLocked);
     }
 
     private WindowRescueController CreateRescueController(bool previewMode)
@@ -1934,6 +1967,7 @@ internal sealed class MainForm : ChromeForm
 
     private void ExitApp(bool external = false)
     {
+        if (exiting) return;
         if (busy)
         {
             if (!external)
@@ -1941,6 +1975,7 @@ internal sealed class MainForm : ChromeForm
             return;
         }
         exiting = true;
+        trayMenu?.Dismiss();
         try { archiveTask?.Wait(TimeSpan.FromMilliseconds(external ? 1200 : 5000)); }
         catch (AggregateException) { /* Already reported in the cache notice. */ }
         autoBackupIdle.Wait(external ? 600 : 1500);
@@ -2055,10 +2090,11 @@ internal sealed class MainForm : ChromeForm
         badgeRight = DrawBadge(graphics, kindText, kindColor, surface, badgeRight, top);
         if (isDefault) badgeRight = DrawBadge(graphics, "★ 默认", UiTheme.Accent, surface, badgeRight - UiTheme.ScaleLogical(this, 6), top);
         var titleBounds = new Rectangle(left, top - UiTheme.ScaleLogical(this, 1), Math.Max(10, badgeRight - left - UiTheme.ScaleLogical(this, 8)), UiTheme.ScaleLogical(this, 24));
-        TextRenderer.DrawText(graphics, s.Name, UiTheme.BodyBold, titleBounds, UiTheme.Text,
+        var fonts = UiTheme.For(layouts);
+        TextRenderer.DrawText(graphics, s.Name, fonts.BodyBold, titleBounds, UiTheme.Text,
             TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter);
         var meta = $"{s.Snapshot.Monitors.Count} 屏 · {s.Snapshot.Icons.Count} 个图标 · {s.CreatedAt.LocalDateTime:MM-dd HH:mm}";
-        TextRenderer.DrawText(graphics, meta, UiTheme.Small,
+        TextRenderer.DrawText(graphics, meta, fonts.Small,
             new Rectangle(left, top + UiTheme.ScaleLogical(this, 26), right - left, UiTheme.ScaleLogical(this, 20)), UiTheme.TextMuted,
             TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
     }
@@ -2066,7 +2102,8 @@ internal sealed class MainForm : ChromeForm
     /// <returns>The left edge of the drawn badge.</returns>
     private int DrawBadge(Graphics graphics, string text, Color color, Color surface, int right, int top)
     {
-        var size = TextRenderer.MeasureText(text, UiTheme.SmallBold, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+        var font = UiTheme.For(layouts).SmallBold;
+        var size = TextRenderer.MeasureText(text, font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
         int width = size.Width + UiTheme.ScaleLogical(this, 14), height = UiTheme.ScaleLogical(this, 20);
         var bounds = new Rectangle(right - width, top, width, height);
         using (var path = UiTheme.RoundedRect(bounds, height / 2F))
@@ -2074,7 +2111,7 @@ internal sealed class MainForm : ChromeForm
             using var fill = new SolidBrush(UiTheme.Blend(surface, color, 0.16F));
             graphics.FillPath(fill, path);
         }
-        TextRenderer.DrawText(graphics, text, UiTheme.SmallBold, bounds, color,
+        TextRenderer.DrawText(graphics, text, font, bounds, color,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
         return bounds.Left;
     }
@@ -2086,6 +2123,7 @@ internal sealed class ScreenLegend : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         int x = UiTheme.ScaleLogical(this, 3);
+        var font = UiTheme.For(this).Small;
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         foreach (var (color, text) in new[] { (UiTheme.Accent, "主屏"), (UiTheme.Violet, "副屏"), (UiTheme.Amber, "屏幕外") })
         {
@@ -2094,10 +2132,10 @@ internal sealed class ScreenLegend : Control
             e.Graphics.FillEllipse(marker, x, (Height - d) / 2, d, d);
             x += d * 2;
             var flags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter;
-            TextRenderer.DrawText(e.Graphics, text, UiTheme.Small, new Rectangle(x, 0, Width - x, Height), UiTheme.TextMuted, flags);
-            x += TextRenderer.MeasureText(text, UiTheme.Small, Size.Empty, flags).Width + d * 3;
+            TextRenderer.DrawText(e.Graphics, text, font, new Rectangle(x, 0, Width - x, Height), UiTheme.TextMuted, flags);
+            x += TextRenderer.MeasureText(text, font, Size.Empty, flags).Width + d * 3;
         }
-        TextRenderer.DrawText(e.Graphics, "方点代表图标位置  ·  屏幕编号仅供示意", UiTheme.Small, ClientRectangle,
+        TextRenderer.DrawText(e.Graphics, "方点代表图标位置  ·  屏幕编号仅供示意", font, ClientRectangle,
             UiTheme.TextDim, TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.Right);
     }
 }
@@ -2121,7 +2159,7 @@ internal sealed class LayoutPreview : Control
         var graphics = e.Graphics;
         graphics.Clear(Parent?.BackColor ?? UiTheme.Card);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        var canvas = new RectangleF(0.5F, 0.5F, Width - 1.5F, Height - 1.5F);
+        var canvas = new RectangleF(0.5F, 0.5F, Width - 1F, Height - 1F);
         using (var canvasPath = UiTheme.RoundedRect(canvas, UiTheme.ScaleLogical(this, 10)))
         {
             using (var fill = new SolidBrush(UiTheme.Canvas)) graphics.FillPath(fill, canvasPath);
@@ -2138,7 +2176,7 @@ internal sealed class LayoutPreview : Control
         }
         if (snapshot == null || snapshot.Monitors.Count == 0)
         {
-            TextRenderer.DrawText(graphics, "你的桌面布局将显示在这里", UiTheme.Body, ClientRectangle, UiTheme.TextDim,
+            TextRenderer.DrawText(graphics, "你的桌面布局将显示在这里", UiTheme.For(this).Body, ClientRectangle, UiTheme.TextDim,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             return;
         }
@@ -2187,6 +2225,7 @@ internal sealed class LayoutPreview : Control
         }
 
         var placed = new List<RectangleF>();
+        var chipFont = UiTheme.For(this).SmallBold;
         var canvasBounds = new RectangleF(UiTheme.ScaleLogical(this, 4), UiTheme.ScaleLogical(this, 4), Width - UiTheme.ScaleLogical(this, 8), Height - UiTheme.ScaleLogical(this, 8));
         for (int index = 0; index < snapshot.Monitors.Count; index++)
         {
@@ -2194,7 +2233,7 @@ internal sealed class LayoutPreview : Control
             var rect = frames[index];
             Color edge = monitor.Primary ? UiTheme.Accent : UiTheme.Violet;
             string text = $"{index + 1}{(monitor.Primary ? " · 主屏" : "")} · {monitor.Width}×{monitor.Height} · {monitor.Dpi * 100 / 96}%";
-            var size = TextRenderer.MeasureText(text, UiTheme.SmallBold, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            var size = TextRenderer.MeasureText(text, chipFont, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
             float chipWidth = size.Width + UiTheme.ScaleLogical(this, 16);
             float chipX = Math.Max(canvasBounds.X, Math.Min(rect.X, canvasBounds.Right - chipWidth));
             // Prefer the lane above the frame, then below; only a frame boxed in on both sides falls back inside.
@@ -2219,7 +2258,7 @@ internal sealed class LayoutPreview : Control
                 using var fill = new SolidBrush(Color.FromArgb(235, UiTheme.Blend(UiTheme.Canvas, edge, 0.2F)));
                 graphics.FillPath(fill, path);
             }
-            TextRenderer.DrawText(graphics, text, UiTheme.SmallBold, Rectangle.Round(chip), edge,
+            TextRenderer.DrawText(graphics, text, chipFont, Rectangle.Round(chip), edge,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
         }
     }
@@ -2291,7 +2330,7 @@ internal sealed class TopNavTab : Control
         Color parent = Parent?.BackColor ?? UiTheme.Card;
         e.Graphics.Clear(parent);
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        var bounds = new RectangleF(0.5F, 0.5F, Width - 1.5F, Height - 1.5F);
+        var bounds = new RectangleF(0.5F, 0.5F, Width - 1F, Height - 1F);
         Color accent = alertBadge && !selected ? UiTheme.Amber : UiTheme.Accent;
         if (selected || hot)
         {

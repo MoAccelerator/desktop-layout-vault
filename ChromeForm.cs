@@ -1,6 +1,8 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using System.Windows.Automation;
+using System.Windows.Automation.Provider;
 
 namespace DesktopLayoutVault;
 
@@ -9,14 +11,22 @@ internal class ChromeForm : Form
 {
     internal const int HTCLIENT = 1, HTCAPTION = 2, HTLEFT = 10, HTRIGHT = 11, HTTOP = 12,
         HTTOPLEFT = 13, HTTOPRIGHT = 14, HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
-    private const int WM_GETMINMAXINFO = 0x24, WM_NCCALCSIZE = 0x83, WM_NCHITTEST = 0x84,
-        WM_NCLBUTTONDOWN = 0xA1, WM_NCLBUTTONDBLCLK = 0xA3;
+    private const int GWL_STYLE = -16, WS_THICKFRAME = 0x40000;
+    private const int WM_GETMINMAXINFO = 0x24, WM_GETOBJECT = 0x3D, WM_STYLECHANGING = 0x7C,
+        WM_NCCALCSIZE = 0x83, WM_NCHITTEST = 0x84,
+        WM_NCPAINT = 0x85, WM_NCACTIVATE = 0x86, WM_NCLBUTTONDOWN = 0xA1, WM_NCLBUTTONDBLCLK = 0xA3;
     private enum CaptionAction { None, Close, Maximize, Minimize }
     private readonly bool resizable, showCaption, minimize;
     private CaptionAction hot, down;
     private Point? dragOrigin;
     private (Size Size, int Radius) outline;
-    private bool offline, scaled;
+    private bool offline, dpiAutoScaled, previewScaled;
+    private float designDpi = 96F;
+    private Size requestedMinimum;
+    private CaptionProvider? captionProvider;
+    protected bool IsOfflinePreview => offline;
+    internal bool CaptionActive { get; private set; }
+    internal bool HasHotButton => hot != CaptionAction.None;
     protected virtual string? CaptionBadge => null;
 
     internal ChromeForm(bool resizable = false, bool showCaption = true, bool minimize = false)
@@ -24,8 +34,6 @@ internal class ChromeForm : Form
         this.resizable = resizable;
         this.showCaption = showCaption;
         this.minimize = minimize;
-        AutoScaleDimensions = new SizeF(96, 96);
-        AutoScaleMode = AutoScaleMode.Dpi;
         FormBorderStyle = FormBorderStyle.None;
         MaximizeBox = resizable;
         MinimizeBox = minimize;
@@ -38,9 +46,23 @@ internal class ChromeForm : Form
 
     protected override bool ShowWithoutActivation => offline || base.ShowWithoutActivation;
 
-    internal void PrepareOfflinePreview()
+    // WinForms caps a live window's minimum at the current work area. Offline
+    // renders must also exercise larger sizes than the build host's screen.
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public override Size MinimumSize
+    {
+        get => offline ? requestedMinimum : base.MinimumSize;
+        set
+        {
+            base.MinimumSize = value;
+            requestedMinimum = value;
+        }
+    }
+
+    internal void PrepareOfflinePreview(float designDpi = 96F)
     {
         offline = true;
+        this.designDpi = designDpi;
         ShowInTaskbar = false;
         TopMost = false;
         Opacity = 0;
@@ -50,11 +72,13 @@ internal class ChromeForm : Form
 
     private int Px(int value) => UiTheme.ScaleLogical(this, value);
     internal int CaptionHeight => showCaption ? Px(resizable ? 49 : 45) : 0;
-    internal int CornerRadius => Px(showCaption && resizable ? 15 : 13);
+    internal static bool UsesNativeDwmCorners(int osBuild, bool offlinePreview) => osBuild >= 22000 && !offlinePreview;
+    private bool NativeCorners => UsesNativeDwmCorners(Environment.OSVersion.Version.Build, offline);
+    internal int CornerRadius => Px(NativeCorners ? 8 : showCaption && resizable ? 15 : 13);
     private bool Maximized => WindowState == FormWindowState.Maximized;
     private int Grip => resizable && !Maximized ? Px(7) : 0;
     private int ButtonWidth => Px(46);
-    private int ButtonCount => (ControlBox ? 1 : 0) + (resizable ? 1 : 0) + (minimize ? 1 : 0);
+    private int ButtonCount => !ControlBox || !showCaption ? 0 : 1 + (resizable ? 1 : 0) + (minimize ? 1 : 0);
     private int ButtonsLeft => Width - Px(8) - ButtonWidth * ButtonCount;
 
     protected override CreateParams CreateParams
@@ -63,7 +87,8 @@ internal class ChromeForm : Form
         {
             var cp = base.CreateParams;
             if (offline) cp.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE
-            cp.ClassStyle |= 0x20000; // CS_DROPSHADOW, no glass margins on Windows 10
+            if (!NativeCorners) cp.ClassStyle |= 0x20000; // CS_DROPSHADOW
+            if (showCaption && ControlBox) cp.Style |= 0x80000; // WS_SYSMENU
             if (resizable) cp.Style |= 0x10000; // WS_MAXIMIZEBOX
             if (minimize) cp.Style |= 0x20000; // WS_MINIMIZEBOX
             return cp;
@@ -91,10 +116,39 @@ internal class ChromeForm : Form
     private static Point ScreenPoint(nint packed) =>
         new(unchecked((short)(long)packed), unchecked((short)((long)packed >> 16)));
 
+    internal static nint PackScreenPoint(Point cursor) =>
+        unchecked((nint)(((uint)(ushort)cursor.Y << 16) | (ushort)cursor.X));
+
+    internal int RestoreDragOffset(double ratio)
+    {
+        int left = Grip + Px(12);
+        return Math.Clamp((int)Math.Round(Width * ratio), left, Math.Max(left, ButtonsLeft - Px(16)));
+    }
+
     protected override void WndProc(ref Message m)
     {
         switch (m.Msg)
         {
+            case WM_GETOBJECT when (int)m.LParam == AutomationInteropProvider.RootObjectId &&
+                ButtonCount > 0 && IsHandleCreated && !Disposing:
+                // WinForms' default UIA fragment only enumerates real child HWNDs.
+                captionProvider ??= new CaptionProvider(this);
+                m.Result = AutomationInteropProvider.ReturnRawElementProvider(m.HWnd, m.WParam, m.LParam, captionProvider);
+                return;
+            case WM_STYLECHANGING when resizable && (int)m.WParam == GWL_STYLE:
+                // WinForms rebuilds GWL_STYLE from CreateParams on first show and
+                // subsequent style updates. Keep the HWND-only sizing bit intact.
+                base.WndProc(ref m);
+                const int styleNew = sizeof(uint); // STYLESTRUCT.styleNew follows styleOld
+                Marshal.WriteInt32(m.LParam, styleNew, Marshal.ReadInt32(m.LParam, styleNew) | WS_THICKFRAME);
+                return;
+            case WM_NCACTIVATE:
+                // Never let the classic frame renderer draw into our window DC.
+                CaptionActive = m.WParam != 0;
+                Invalidate();
+                m.Result = 1;
+                return;
+            case WM_NCPAINT:
             case WM_NCCALCSIZE:
                 // Keep native move/size semantics, but reserve no system non-client pixels.
                 m.Result = 0;
@@ -132,13 +186,28 @@ internal class ChromeForm : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        // The derived form's 96-DPI controls and absolute table styles must exist
+        // before WinForms consumes the design dimensions. Never repeat on recreation.
+        if (showCaption && !dpiAutoScaled)
+        {
+            dpiAutoScaled = true;
+            SuspendLayout();
+            AutoScaleDimensions = new SizeF(designDpi, designDpi);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            ResumeLayout(true);
+        }
+        UiTheme.ApplyFonts(this, DeviceDpi);
         if (resizable)
         {
             // Apply WS_THICKFRAME only to the HWND. Including it in CreateParams
             // makes WinForms add a second non-client inset to the restore size.
-            const int GWL_STYLE = -16, WS_THICKFRAME = 0x40000;
-            SetWindowLong(Handle, GWL_STYLE, GetWindowLong(Handle, GWL_STYLE) | WS_THICKFRAME);
+            if (IntPtr.Size == 8)
+                SetWindowLongPtr(Handle, GWL_STYLE, GetWindowLongPtr(Handle, GWL_STYLE) | WS_THICKFRAME);
+            else
+                SetWindowLong32(Handle, GWL_STYLE, GetWindowLong32(Handle, GWL_STYLE) | WS_THICKFRAME);
+            SetWindowPos(Handle, 0, 0, 0, 0, 0, 0x0037); // FRAMECHANGED, no move/size/z-order/activation
         }
+        outline = default;
         RefreshChrome();
     }
 
@@ -146,17 +215,15 @@ internal class ChromeForm : Form
     {
         // The preview multiplier simulates the complete DPI layout pass, including margins,
         // fixed table rows and columns. Per-monitor scaling remains owned by WinForms.
-        if (!scaled && showCaption && UiTheme.PreviewScale != 1F)
+        if (!previewScaled && showCaption && UiTheme.PreviewScale != 1F)
         {
-            scaled = true;
+            previewScaled = true;
             var scale = UiTheme.PreviewScale;
             var target = Size.Round(new SizeF(Width * scale, Height * scale));
+            var minimum = Size.Round(new SizeF(MinimumSize.Width * scale, MinimumSize.Height * scale));
             Scale(new SizeF(scale, scale));
-            if (!AutoSize)
-            {
-                MinimumSize = target;
-                Size = target;
-            }
+            MinimumSize = minimum;
+            if (!AutoSize) Size = target;
         }
         RefreshChrome();
         base.OnLoad(e);
@@ -165,6 +232,7 @@ internal class ChromeForm : Form
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
         base.OnDpiChanged(e);
+        UiTheme.ApplyFonts(this, e.DeviceDpiNew);
         RefreshChrome();
         Invalidate();
     }
@@ -177,7 +245,8 @@ internal class ChromeForm : Form
 
     private void RefreshChrome()
     {
-        if (!IsHandleCreated || Disposing || IsDisposed || WindowState == FormWindowState.Minimized) return;
+        if (!IsHandleCreated || Disposing || IsDisposed || WindowState == FormWindowState.Minimized ||
+            (showCaption && !dpiAutoScaled)) return;
         int inset = resizable ? Grip : showCaption ? Px(7) : 1;
         var padding = new Padding(inset, showCaption ? CaptionHeight : inset, inset, inset);
         if (Padding != padding) Padding = padding;
@@ -189,8 +258,14 @@ internal class ChromeForm : Form
         if (Width < 2 || Height < 2) return;
         int radius = maximized ? 0 : CornerRadius;
         if (outline == (Size, radius)) return;
+        bool cornerChanged = outline.Size.IsEmpty || outline.Radius != radius;
         outline = (Size, radius);
-        if (maximized) ReplaceRegion(null);
+        if (NativeCorners)
+        {
+            ReplaceRegion(null);
+            if (cornerChanged) UiTheme.SetNativeCorners(Handle, maximized);
+        }
+        else if (maximized) ReplaceRegion(null);
         else
         {
             using var path = UiTheme.RoundedRect(ClientRectangle, radius);
@@ -215,8 +290,7 @@ internal class ChromeForm : Form
 
     private Rectangle ButtonRect(CaptionAction action)
     {
-        if (!showCaption || action == CaptionAction.None ||
-            (action == CaptionAction.Close && !ControlBox) ||
+        if (!showCaption || !ControlBox || action == CaptionAction.None ||
             (action == CaptionAction.Maximize && !resizable) ||
             (action == CaptionAction.Minimize && !minimize)) return Rectangle.Empty;
         int index = action switch { CaptionAction.Close => 1, CaptionAction.Maximize => 2, _ => ButtonCount };
@@ -233,6 +307,7 @@ internal class ChromeForm : Form
 
     private void SetHot(CaptionAction action)
     {
+        if (down != CaptionAction.None && down != action) action = CaptionAction.None;
         if (hot == action) return;
         hot = action;
         Invalidate(new Rectangle(ButtonsLeft, 0, Width - ButtonsLeft, CaptionHeight));
@@ -252,8 +327,8 @@ internal class ChromeForm : Form
             int y = Math.Clamp(start.Y - Top, Px(8), CaptionHeight - Px(8));
             Capture = false;
             WindowState = FormWindowState.Normal;
-            Location = new Point(cursor.X - (int)Math.Round(Width * ratio), cursor.Y - y);
-            SendMessage(Handle, WM_NCLBUTTONDOWN, HTCAPTION, (cursor.Y << 16) | (cursor.X & 0xFFFF));
+            Location = new Point(cursor.X - RestoreDragOffset(ratio), cursor.Y - y);
+            SendMessage(Handle, WM_NCLBUTTONDOWN, HTCAPTION, PackScreenPoint(cursor));
             return;
         }
         SetHot(ButtonAt(e.Location));
@@ -272,6 +347,7 @@ internal class ChromeForm : Form
         down = ButtonAt(e.Location);
         if (down != CaptionAction.None)
         {
+            SetHot(down);
             Capture = true;
             Invalidate(ButtonRect(down));
         }
@@ -295,6 +371,12 @@ internal class ChromeForm : Form
         if (!showCaption || e.Button != MouseButtons.Left) return;
         Capture = false;
         if (ButtonAt(e.Location) != action) return;
+        InvokeCaption(action);
+    }
+
+    private void InvokeCaption(CaptionAction action)
+    {
+        if (!Visible || !Enabled || ButtonRect(action).IsEmpty) return;
         switch (action)
         {
             case CaptionAction.Close: Close(); break;
@@ -304,6 +386,146 @@ internal class ChromeForm : Form
     }
 
     private void ToggleMaximize() => WindowState = Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
+
+    protected override AccessibleObject CreateAccessibilityInstance() =>
+        showCaption ? new ChromeAccessibility(this) : base.CreateAccessibilityInstance();
+
+    private sealed class ChromeAccessibility : ControlAccessibleObject
+    {
+        private readonly ChromeForm form;
+        private readonly CaptionAccessibility[] buttons;
+
+        internal ChromeAccessibility(ChromeForm owner) : base(owner)
+        {
+            form = owner;
+            var actions = new List<CaptionAction>();
+            if (form.minimize) actions.Add(CaptionAction.Minimize);
+            if (form.resizable) actions.Add(CaptionAction.Maximize);
+            actions.Add(CaptionAction.Close);
+            buttons = actions.Select(action => new CaptionAccessibility(form, action)).ToArray();
+        }
+
+        public override AccessibleRole Role => AccessibleRole.Window;
+
+        // Keep the real control hierarchy accessible alongside the virtual caption buttons.
+        public override int GetChildCount() => form.ButtonCount + form.Controls.Count;
+        public override AccessibleObject? GetChild(int index)
+        {
+            if ((uint)index >= GetChildCount()) return null;
+            return index < form.ButtonCount ? buttons[index] : form.Controls[index - form.ButtonCount].AccessibilityObject;
+        }
+
+        public override AccessibleObject? HitTest(int x, int y)
+        {
+            foreach (var button in buttons)
+                if (button.Bounds.Contains(x, y)) return button;
+            return base.HitTest(x, y);
+        }
+    }
+
+    // The UIA fragment supplies just the virtual buttons. The host provider
+    // continues to expose the window's real child controls and window patterns.
+    [ComVisible(true)]
+    private sealed class CaptionProvider(ChromeForm form) : IRawElementProviderFragmentRoot
+    {
+        private readonly ButtonProvider?[] buttons = new ButtonProvider[form.ButtonCount];
+        internal ButtonProvider? At(int index) => (uint)index < form.ButtonCount
+            ? buttons[index] ??= new ButtonProvider(this, form.AccessibilityObject.GetChild(index)!, index)
+            : null;
+        public ProviderOptions ProviderOptions => ProviderOptions.ServerSideProvider;
+        public IRawElementProviderSimple? HostRawElementProvider => form.IsHandleCreated
+            ? AutomationInteropProvider.HostProviderFromHandle(form.Handle) : null;
+        public object? GetPatternProvider(int patternId) => null;
+        public object? GetPropertyValue(int propertyId) => propertyId == AutomationElementIdentifiers.NameProperty.Id ? form.Text : null;
+        public System.Windows.Rect BoundingRectangle => System.Windows.Rect.Empty;
+        public IRawElementProviderFragmentRoot FragmentRoot => this;
+        public int[]? GetRuntimeId() => null;
+        public IRawElementProviderSimple[]? GetEmbeddedFragmentRoots() => null;
+        public void SetFocus() { }
+        public IRawElementProviderFragment? GetFocus() => null;
+        public IRawElementProviderFragment? Navigate(NavigateDirection direction) => direction switch
+        {
+            NavigateDirection.FirstChild => At(0),
+            NavigateDirection.LastChild => At(form.ButtonCount - 1),
+            _ => null
+        };
+        public IRawElementProviderFragment? ElementProviderFromPoint(double x, double y)
+        {
+            for (int i = 0; i < form.ButtonCount; i++)
+                if (At(i) is { } button && button.BoundingRectangle.Contains(x, y)) return button;
+            return null;
+        }
+        internal void Invoke(AccessibleObject item)
+        {
+            if (form.IsHandleCreated && !form.Disposing) form.BeginInvoke(item.DoDefaultAction);
+        }
+    }
+
+    [ComVisible(true)]
+    private sealed class ButtonProvider(CaptionProvider root, AccessibleObject item, int index) : IRawElementProviderFragment, IInvokeProvider
+    {
+        public ProviderOptions ProviderOptions => ProviderOptions.ServerSideProvider;
+        public IRawElementProviderSimple? HostRawElementProvider => null;
+        public object? GetPatternProvider(int patternId) => patternId == InvokePatternIdentifiers.Pattern.Id ? this : null;
+        public object? GetPropertyValue(int propertyId)
+        {
+            if (propertyId == AutomationElementIdentifiers.ControlTypeProperty.Id) return ControlType.Button.Id;
+            if (propertyId == AutomationElementIdentifiers.NameProperty.Id) return item.Name;
+            if (propertyId == AutomationElementIdentifiers.IsEnabledProperty.Id) return !item.State.HasFlag(AccessibleStates.Unavailable);
+            if (propertyId == AutomationElementIdentifiers.IsOffscreenProperty.Id) return item.Bounds.IsEmpty;
+            if (propertyId == AutomationElementIdentifiers.IsControlElementProperty.Id ||
+                propertyId == AutomationElementIdentifiers.IsContentElementProperty.Id) return true;
+            return null;
+        }
+        public System.Windows.Rect BoundingRectangle
+        {
+            get
+            {
+                var bounds = item.Bounds;
+                return new(bounds.X, bounds.Y, bounds.Width, bounds.Height);
+            }
+        }
+        public IRawElementProviderFragmentRoot FragmentRoot => root;
+        public int[] GetRuntimeId() => [AutomationInteropProvider.AppendRuntimeId, index + 1];
+        public IRawElementProviderSimple[]? GetEmbeddedFragmentRoots() => null;
+        public void SetFocus() { }
+        public IRawElementProviderFragment? Navigate(NavigateDirection direction) => direction switch
+        {
+            NavigateDirection.Parent => root,
+            NavigateDirection.NextSibling => root.At(index + 1),
+            NavigateDirection.PreviousSibling => root.At(index - 1),
+            _ => null
+        };
+        public void Invoke() => root.Invoke(item);
+    }
+
+    private sealed class CaptionAccessibility(ChromeForm form, CaptionAction action) : AccessibleObject
+    {
+        public override string? Name
+        {
+            get => action switch
+            {
+                CaptionAction.Minimize => "最小化",
+                CaptionAction.Maximize => form.Maximized ? "还原" : "最大化",
+                _ => "关闭"
+            };
+            set { }
+        }
+        public override AccessibleRole Role => AccessibleRole.PushButton;
+        public override AccessibleObject Parent => form.AccessibilityObject;
+        public override Rectangle Bounds => form.Visible && form.ControlBox && form.WindowState != FormWindowState.Minimized
+            ? form.RectangleToScreen(form.ButtonRect(action)) : Rectangle.Empty;
+        public override AccessibleStates State =>
+            Bounds.IsEmpty ? AccessibleStates.Invisible :
+            !form.Enabled ? AccessibleStates.Unavailable :
+            action == form.down && action == form.hot ? AccessibleStates.Pressed :
+            action == form.hot ? AccessibleStates.HotTracked : AccessibleStates.None;
+        public override string DefaultAction => "按下";
+        public override void DoDefaultAction()
+        {
+            if (!Bounds.IsEmpty) form.InvokeCaption(action);
+        }
+    }
 
     protected override void OnTextChanged(EventArgs e)
     {
@@ -319,8 +541,8 @@ internal class ChromeForm : Form
         g.SmoothingMode = SmoothingMode.AntiAlias;
         if (showCaption) DrawCaption(g);
         if (Maximized) return;
-        using var edge = UiTheme.RoundedRect(new RectangleF(.5F, .5F, Width - 2F, Height - 2F), CornerRadius - .75F);
-        using var pen = new Pen(UiTheme.Blend(UiTheme.Border, UiTheme.TextMuted, .28F), 1);
+        using var edge = UiTheme.RoundedRect(new RectangleF(.5F, .5F, Width - 1F, Height - 1F), CornerRadius - .5F);
+        using var pen = new Pen(UiTheme.Blend(UiTheme.Border, UiTheme.TextMuted, CaptionActive ? .36F : .28F), 1);
         g.DrawPath(pen, edge);
     }
 
@@ -328,16 +550,17 @@ internal class ChromeForm : Form
     {
         int h = CaptionHeight;
         using var surface = new SolidBrush(UiTheme.Blend(UiTheme.Background, UiTheme.Card, .52F));
-        g.FillRectangle(surface, 0, 0, Width, h);
+        g.FillRectangle(surface, 1, 0, Width - 2, h);
         using var rule = new Pen(Color.FromArgb(165, UiTheme.Border));
-        g.DrawLine(rule, 0, h - 1, Width, h - 1);
+        g.DrawLine(rule, 1, h - 1, Width - 2, h - 1);
         int iconSize = Px(24), x = Px(19);
         g.DrawIcon(AppIcon.Shared, new Rectangle(x, (h - iconSize) / 2, iconSize, iconSize));
         x += iconSize + Px(10);
         const TextFormatFlags flags = TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter |
             TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
-        int width = TextRenderer.MeasureText(g, Text, UiTheme.Subheading, Size.Empty, flags).Width;
-        TextRenderer.DrawText(g, Text, UiTheme.Subheading, new Rectangle(x, 0, Math.Max(0, ButtonsLeft - x), h),
+        var fonts = UiTheme.For(this);
+        int width = TextRenderer.MeasureText(g, Text, fonts.Subheading, Size.Empty, flags).Width;
+        TextRenderer.DrawText(g, Text, fonts.Subheading, new Rectangle(x, 0, Math.Max(0, ButtonsLeft - x), h),
             UiTheme.Text, flags | TextFormatFlags.EndEllipsis);
         x += width + Px(14);
         if (CaptionBadge is string badge && x + Px(74) < ButtonsLeft)
@@ -347,7 +570,7 @@ internal class ChromeForm : Form
             using var path = UiTheme.RoundedRect(rect, badgeHeight / 2F);
             using var tint = new SolidBrush(Color.FromArgb(31, UiTheme.Accent));
             g.FillPath(tint, path);
-            TextRenderer.DrawText(g, badge, UiTheme.Mono, rect, UiTheme.Accent, flags | TextFormatFlags.HorizontalCenter);
+            TextRenderer.DrawText(g, badge, fonts.Mono, rect, UiTheme.Accent, flags | TextFormatFlags.HorizontalCenter);
         }
         for (var action = CaptionAction.Close; action <= CaptionAction.Minimize; action++)
         {
@@ -394,6 +617,11 @@ internal class ChromeForm : Form
         using (var g = Graphics.FromImage(result))
         {
             if (Region != null) g.SetClip(Region, CombineMode.Replace);
+            else if (!Maximized)
+            {
+                using var corners = UiTheme.RoundedRect(ClientRectangle, CornerRadius);
+                g.SetClip(corners, CombineMode.Replace);
+            }
             g.DrawImageUnscaled(source, 0, 0);
         }
         result.Save(path, ImageFormat.Png);
@@ -410,8 +638,15 @@ internal class ChromeForm : Form
     [StructLayout(LayoutKind.Sequential)]
     private struct MonitorInfo { public int Size; public NativeRect Monitor, Work; public uint Flags; }
     [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint hwnd, uint flags);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfo(nint monitor, ref MonitorInfo info);
+    [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetMonitorInfo(nint monitor, ref MonitorInfo info);
     [DllImport("user32.dll")] private static extern nint SendMessage(nint hwnd, int message, nint wParam, nint lParam);
-    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(nint hwnd, int index);
-    [DllImport("user32.dll", EntryPoint = "SetWindowLongW")] private static extern int SetWindowLong(nint hwnd, int index, int style);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern nint GetWindowLongPtr(nint hwnd, int index);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern nint SetWindowLongPtr(nint hwnd, int index, nint style);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong32(nint hwnd, int index);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW")] private static extern int SetWindowLong32(nint hwnd, int index, int style);
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int width, int height, uint flags);
 }

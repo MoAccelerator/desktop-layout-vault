@@ -29,7 +29,10 @@ internal static class UiTheme
     public static readonly Color TextDim = Color.FromArgb(137, 157, 178);
 
     private const string Family = "Microsoft YaHei UI";
-    private static readonly Dictionary<string, Font> Fonts = new(StringComparer.Ordinal);
+    internal static readonly int SystemDpi = GetDpiForSystem();
+    private static readonly Dictionary<int, FontSet> Fonts = new();
+    private static readonly Dictionary<Font, FontRole> Roles = new(ReferenceEqualityComparer.Instance);
+    private static readonly ConditionalWeakTable<Control, FontRole> ControlRoles = new();
     private static readonly ConditionalWeakTable<ListView, StrongBox<bool>> FittingListViews = new();
 
     /// <summary>Preview-only render scale (always 1.0F during real runtime so PerMonitorV2 is unaffected).</summary>
@@ -51,27 +54,80 @@ internal static class UiTheme
     internal static int ScaleLogical(Control control, int logicalPx) =>
         (int)Math.Round(control.LogicalToDeviceUnits(logicalPx) * PreviewScale);
 
-    public static Font Display => GetFont("display", () => new Font(Family, 19F * PreviewScale, FontStyle.Bold));
-    public static Font Heading => GetFont("heading", () => new Font(Family, 13.5F * PreviewScale, FontStyle.Bold));
-    public static Font Subheading => GetFont("subheading", () => new Font(Family, 10.5F * PreviewScale, FontStyle.Bold));
-    public static Font Body => GetFont("body", () => new Font(Family, 9.5F * PreviewScale));
-    public static Font BodyBold => GetFont("body-bold", () => new Font(Family, 9.5F * PreviewScale, FontStyle.Bold));
-    public static Font Small => GetFont("small", () => new Font(Family, 8.5F * PreviewScale));
-    public static Font SmallBold => GetFont("small-bold", () => new Font(Family, 8.5F * PreviewScale, FontStyle.Bold));
-    public static Font Mono => GetFont("mono", () => new Font("Consolas", 9F * PreviewScale));
-    public static Font Glyph => GetFont("glyph", () => new Font("Segoe UI", 15F * PreviewScale, FontStyle.Bold));
+    // GDI converts points to pixels at the system DPI. Only the monitor/system ratio is additional.
+    internal sealed record FontRole(float Points, FontStyle Style = FontStyle.Regular, string Face = Family);
+    internal sealed class FontSet(int dpi)
+    {
+        private static readonly FontRole DisplayRole = new(19, FontStyle.Bold), HeadingRole = new(13.5F, FontStyle.Bold),
+            SubheadingRole = new(10.5F, FontStyle.Bold), BodyRole = new(9.5F), BoldRole = new(9.5F, FontStyle.Bold),
+            SmallRole = new(8.5F), SmallBoldRole = new(8.5F, FontStyle.Bold), MonoRole = new(9, Face: "Consolas"),
+            GlyphRole = new(15, FontStyle.Bold, "Segoe UI");
+        private readonly Dictionary<FontRole, Font> cache = new();
+        internal Font Get(FontRole role)
+        {
+            lock (Fonts)
+            {
+                if (!cache.TryGetValue(role, out var font))
+                {
+                    font = new Font(role.Face, role.Points * PreviewScale * dpi / SystemDpi, role.Style);
+                    cache.Add(role, font);
+                    Roles.Add(font, role);
+                }
+                return font;
+            }
+        }
+        public Font Display => Get(DisplayRole);
+        public Font Heading => Get(HeadingRole);
+        public Font Subheading => Get(SubheadingRole);
+        public Font Body => Get(BodyRole);
+        public Font BodyBold => Get(BoldRole);
+        public Font Small => Get(SmallRole);
+        public Font SmallBold => Get(SmallBoldRole);
+        public Font Mono => Get(MonoRole);
+        public Font Glyph => Get(GlyphRole);
+    }
 
-    private static Font GetFont(string key, Func<Font> create)
+    internal static FontSet For(Control control) => ForDpi(control.DeviceDpi);
+    internal static FontSet ForDpi(int dpi)
     {
         lock (Fonts)
         {
-            if (!Fonts.TryGetValue(key, out var font))
-            {
-                font = create();
-                Fonts[key] = font;
-            }
-            return font;
+            if (!Fonts.TryGetValue(dpi, out var set)) Fonts.Add(dpi, set = new FontSet(dpi));
+            return set;
         }
+    }
+
+    public static Font Heading => ForDpi(SystemDpi).Heading;
+    public static Font Subheading => ForDpi(SystemDpi).Subheading;
+    public static Font Body => ForDpi(SystemDpi).Body;
+    public static Font BodyBold => ForDpi(SystemDpi).BodyBold;
+    public static Font Small => ForDpi(SystemDpi).Small;
+    public static Font SmallBold => ForDpi(SystemDpi).SmallBold;
+    public static Font Mono => ForDpi(SystemDpi).Mono;
+
+    // WinForms may replace a control's font with a scaled copy on WM_DPICHANGED.
+    // Remember its original role so every move starts at the same design size.
+    internal static void ApplyFonts(Control root, int dpi)
+    {
+        var set = ForDpi(dpi);
+        void Apply(Control control)
+        {
+            FontRole? role;
+            lock (Fonts)
+            {
+                if (Roles.TryGetValue(control.Font, out role)) ControlRoles.AddOrUpdate(control, role);
+                else ControlRoles.TryGetValue(control, out role);
+            }
+            if (role != null)
+            {
+                var target = set.Get(role);
+                if (!ReferenceEquals(control.Font, target)) control.Font = target;
+            }
+            foreach (Control child in control.Controls) Apply(child);
+        }
+        root.SuspendLayout();
+        try { Apply(root); }
+        finally { root.ResumeLayout(true); }
     }
 
     /// <summary>Releases cached GDI fonts once the message loop has ended.</summary>
@@ -79,7 +135,9 @@ internal static class UiTheme
     {
         lock (Fonts)
         {
-            foreach (var font in Fonts.Values) font.Dispose();
+            foreach (var font in Roles.Keys) font.Dispose();
+            Roles.Clear();
+            ControlRoles.Clear();
             Fonts.Clear();
         }
     }
@@ -191,13 +249,7 @@ internal static class UiTheme
             int enabled = 1;
             if (DwmSetWindowAttribute(handle, 20, ref enabled, sizeof(int)) != 0)
                 DwmSetWindowAttribute(handle, 19, ref enabled, sizeof(int));
-            if (Environment.OSVersion.Version.Build >= 22000)
-            {
-                int round = 2, noBorder = -2; // DWMWCP_ROUND, DWMWA_COLOR_NONE
-                DwmSetWindowAttribute(handle, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, ref round, sizeof(int));
-                DwmSetWindowAttribute(handle, 34 /* DWMWA_BORDER_COLOR */, ref noBorder, sizeof(int));
-            }
-            else
+            if (Environment.OSVersion.Version.Build < 22000)
             {
                 int disabled = 1; // No system frame or glass margins behind the client-drawn border.
                 DwmSetWindowAttribute(handle, 2 /* DWMWA_NCRENDERING_POLICY */, ref disabled, sizeof(int));
@@ -205,6 +257,14 @@ internal static class UiTheme
         }
         catch (DllNotFoundException) { }
         catch (EntryPointNotFoundException) { }
+    }
+
+    internal static void SetNativeCorners(nint handle, bool maximized)
+    {
+        int preference = maximized ? 1 : 2; // DWMWCP_DONOTROUND / DWMWCP_ROUND
+        int border = ColorTranslator.ToWin32(Border);
+        DwmSetWindowAttribute(handle, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, ref preference, sizeof(int));
+        DwmSetWindowAttribute(handle, 34 /* DWMWA_BORDER_COLOR */, ref border, sizeof(int));
     }
 
     public static void SetNativeTheme(IntPtr handle, string theme)
@@ -228,6 +288,7 @@ internal static class UiTheme
             if (box.ScrollBars != wanted) box.ScrollBars = wanted;
         }
         box.TextChanged += (_, _) => Fit();
+        box.FontChanged += (_, _) => Fit();
         box.Resize += (_, _) => Fit();
     }
 
@@ -275,7 +336,7 @@ internal static class UiTheme
         {
             using (var fill = new SolidBrush(Surface)) e.Graphics.FillRectangle(fill, e.Bounds);
             var textBounds = Rectangle.Inflate(e.Bounds, -8, 0);
-            TextRenderer.DrawText(e.Graphics, e.Header?.Text ?? "", SmallBold, textBounds, TextMuted,
+            TextRenderer.DrawText(e.Graphics, e.Header?.Text ?? "", For(view).SmallBold, textBounds, TextMuted,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
             using var line = new Pen(Border);
             e.Graphics.DrawLine(line, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
@@ -291,7 +352,7 @@ internal static class UiTheme
                 : e.ItemIndex % 2 == 0 ? Card : Blend(Card, Surface, 0.45F);
             using (var fill = new SolidBrush(background)) e.Graphics.FillRectangle(fill, bounds);
             var textBounds = Rectangle.Inflate(bounds, -8, 0);
-            TextRenderer.DrawText(e.Graphics, e.SubItem?.Text ?? "", Body, textBounds,
+            TextRenderer.DrawText(e.Graphics, e.SubItem?.Text ?? "", For(view).Body, textBounds,
                 e.ColumnIndex == 0 ? Text : TextMuted,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
         };
@@ -379,11 +440,14 @@ internal static class UiTheme
             Controls.Add(root);
             AcceptButton = ok;
             CancelButton = cancel;
-            Shown += (_, _) => { input.Focus(); input.SelectAll(); };
+            Shown += (_, _) => { if (!IsOfflinePreview) { input.Focus(); input.SelectAll(); } };
             ResumeLayout(false);
             PerformLayout();
         }
     }
+
+    [DllImport("user32.dll")]
+    private static extern int GetDpiForSystem();
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
@@ -439,7 +503,7 @@ internal sealed class VaultButton : Button
     public ButtonKind Kind
     {
         get => kind;
-        set { kind = value; Font = value is ButtonKind.Primary or ButtonKind.Warning ? UiTheme.BodyBold : UiTheme.Body; Invalidate(); }
+        set { kind = value; Font = value is ButtonKind.Primary or ButtonKind.Warning ? UiTheme.For(this).BodyBold : UiTheme.For(this).Body; Invalidate(); }
     }
 
     public override Size GetPreferredSize(Size proposedSize)
@@ -467,7 +531,7 @@ internal sealed class VaultButton : Button
         graphics.Clear(parent);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
         var (fill, border, text) = ResolveColors(parent);
-        var bounds = new RectangleF(0.5F, 0.5F, Width - 1.5F, Height - 1.5F);
+        var bounds = new RectangleF(0.5F, 0.5F, Width - 1F, Height - 1F);
         if (pressed) bounds = RectangleF.Inflate(bounds, -1, -1);
         float radius = UiTheme.ScaleLogical(this, 8);
         using (var path = UiTheme.RoundedRect(bounds, radius))
@@ -662,7 +726,7 @@ internal class RoundedPanel : Panel
         if (parent.A < 255) parent = UiTheme.Background;
         graphics.Clear(parent);
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        var bounds = new RectangleF(0.5F, 0.5F, Width - 1.5F, Height - 1.5F);
+        var bounds = new RectangleF(0.5F, 0.5F, Width - 1F, Height - 1F);
         using var path = UiTheme.RoundedRect(bounds, UiTheme.ScaleLogical(this, radius));
         using (var fill = new SolidBrush(BackColor)) graphics.FillPath(fill, path);
         if (stripe is { } accent)
@@ -1074,7 +1138,7 @@ internal static class VaultDialog
             var circle = new RectangleF(1, 1, Width - 3, Height - 3);
             using (var fill = new SolidBrush(UiTheme.Blend(UiTheme.Background, color, 0.18F))) graphics.FillEllipse(fill, circle);
             using (var pen = new Pen(color, 1.6F)) graphics.DrawEllipse(pen, circle);
-            TextRenderer.DrawText(graphics, glyph, UiTheme.Glyph, ClientRectangle, color,
+            TextRenderer.DrawText(graphics, glyph, UiTheme.For(this).Glyph, ClientRectangle, color,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
         }
     }

@@ -1,4 +1,5 @@
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 
 namespace DesktopLayoutVault;
 
@@ -24,15 +25,29 @@ internal sealed class TrayPopupMenu : ChromeForm
         _ => throw new ArgumentOutOfRangeException(nameof(command))
     };
 
-    private (int Remembered, int Drifted, int Abnormal, string Shortcut, bool CanUndo, bool Enabled, bool Quiet) status;
-    private string guardState = "", summary = "", driftHint = "";
+    private readonly record struct MenuStatus(int Remembered, int Drifted, int Abnormal, string? Hotkey,
+        bool CanUndo, bool Enabled, bool Quiet, HotkeyStatus HotkeyStatus, bool DisplayOffOrLocked);
+
+    private MenuStatus status;
+    private string rememberedText = "", driftText = "", abnormalText = "";
+    private readonly System.Windows.Forms.Timer fallback = new() { Interval = 80 };
+    private nint initialForeground;
     private Point? anchor, lastPointer;
     private VaultCommand? pressed;
     internal event Action<VaultCommand>? CommandInvoked;
     internal VaultCommand? Highlighted { get; private set; }
     internal bool CanUndo => status.CanUndo;
-    internal string RescueShortcut => status.Shortcut;
-    internal string StatusText => $"{guardState} · {summary}";
+    private string? RegisteredShortcut => status.HotkeyStatus == HotkeyStatus.Registered ? status.Hotkey : null;
+    internal string RescueShortcut { get; private set; } = "";
+    internal Color ShortcutColor => status.HotkeyStatus switch
+    {
+        HotkeyStatus.Conflict => UiTheme.Danger,
+        HotkeyStatus.Invalid or HotkeyStatus.Error => UiTheme.Amber,
+        _ => UiTheme.TextMuted
+    };
+    internal string GuardState { get; private set; } = "";
+    internal string StatusText => $"{GuardState} · {rememberedText} · {driftText} · {abnormalText}";
+    internal bool FallbackRunning => fallback.Enabled;
 
     internal TrayPopupMenu() : base(showCaption: false)
     {
@@ -43,25 +58,43 @@ internal sealed class TrayPopupMenu : ChromeForm
         StartPosition = FormStartPosition.Manual;
         ShowInTaskbar = false;
         TopMost = true;
-        ClientSize = PreferredMenuSize;
+        fallback.Tick += PollForeground;
         UpdateStatus(0, 0, 0, null, false);
     }
 
-    internal void UpdateStatus(int remembered, int drifted, int abnormal, string? hotkey, bool canUndo,
-        bool enabled = true, bool quiet = false)
+    protected override CreateParams CreateParams
     {
-        string shortcut = string.IsNullOrWhiteSpace(hotkey) ? "未设快捷键" : hotkey;
-        var next = (remembered, drifted, abnormal, shortcut, canUndo, enabled, quiet);
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= 0x00000080; // WS_EX_TOOLWINDOW
+            return cp;
+        }
+    }
+
+    internal void UpdateStatus(int remembered, int drifted, int abnormal, string? hotkey, bool canUndo,
+        bool enabled = true, bool quiet = false, HotkeyStatus hotkeyStatus = HotkeyStatus.Registered,
+        bool displayOffOrLocked = false)
+    {
+        var next = new MenuStatus(remembered, drifted, abnormal, hotkey, canUndo, enabled, quiet, hotkeyStatus, displayOffOrLocked);
         if (status == next) return;
-        int previousWidth = LogicalMenuWidth;
+        bool shortcutChanged = status.Hotkey != hotkey || status.HotkeyStatus != hotkeyStatus;
         status = next;
-        guardState = !enabled ? "守护已暂停" : quiet ? "游戏静默中" : "守护运行中";
-        summary = $"已记忆 {remembered} 窗 · 漂移 {drifted} · 异常 {abnormal}";
-        driftHint = drifted > 0 ? $"漂移 {drifted}" : "";
-        AccessibleDescription = StatusText;
+        GuardState = displayOffOrLocked ? "息屏或锁屏中" : !enabled ? "守护已暂停" : quiet ? "游戏静默中" : "守护运行中";
+        rememberedText = $"已记忆 {remembered} 窗";
+        driftText = $"漂移 {drifted}";
+        abnormalText = $"异常 {abnormal}";
+        RescueShortcut = hotkeyStatus switch
+        {
+            HotkeyStatus.Conflict => $"冲突 · {hotkey}",
+            HotkeyStatus.Error => $"注册失败 · {hotkey}",
+            HotkeyStatus.Invalid => "快捷键无效",
+            _ => string.IsNullOrWhiteSpace(hotkey) ? "未设快捷键" : hotkey
+        };
+        AccessibleDescription = $"{StatusText} · {RescueShortcut}";
         if (!canUndo && Highlighted == VaultCommand.Undo) SetHighlight(null);
         if (!canUndo && pressed == VaultCommand.Undo) pressed = null;
-        if (previousWidth != LogicalMenuWidth)
+        if (shortcutChanged)
         {
             if (anchor is Point point) PositionAt(point);
             else ClientSize = PreferredMenuSize;
@@ -85,9 +118,13 @@ internal sealed class TrayPopupMenu : ChromeForm
             Align(anchor.Y, workingArea.Top, workingArea.Height, height), width, height);
     }
 
-    // Keep the label column fixed and leave space for combinations such as Ctrl+Alt+Shift+Win+PrintScreen.
-    private int LogicalMenuWidth => MenuWidth + Math.Clamp((status.Shortcut?.Length ?? 0) - 18, 0, 12) * 6;
-    private Size PreferredMenuSize => new(UiTheme.ScaleLogical(this, LogicalMenuWidth), UiTheme.ScaleLogical(this, MenuHeight));
+    private static int TextWidth(string text, Font font) =>
+        TextRenderer.MeasureText(text, font, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Width;
+
+    // Measure the actual shortcut and any registration warning at the target monitor's DPI.
+    private Size PreferredMenuSize => new(Math.Max(UiTheme.ScaleLogical(this, MenuWidth),
+        UiTheme.ScaleLogical(this, 168) + TextWidth(RescueShortcut, UiTheme.For(this).Small) + UiTheme.ScaleLogical(this, 23)),
+        UiTheme.ScaleLogical(this, MenuHeight));
 
     private void PositionAt(Point point)
     {
@@ -96,23 +133,38 @@ internal sealed class TrayPopupMenu : ChromeForm
 
     internal void ShowAt(Point point)
     {
-        if (IsDisposed || Disposing) return;
+        if (IsDisposed || Disposing || !Enabled || (IsHandleCreated && !IsWindowEnabled(Handle))) return;
+        fallback.Stop();
         ClearSelection();
-        anchor = point;
-        PositionAt(point);
-        // Create the HWND on the target monitor before measuring against its actual per-monitor DPI.
-        if (!IsHandleCreated) _ = Handle;
-        PositionAt(point);
+        if (!IsOfflinePreview)
+        {
+            anchor = point;
+            PositionAt(point);
+            // Establish the target DPI before measuring a newly created or relocated menu.
+            if (!IsHandleCreated) _ = Handle;
+            Font = UiTheme.For(this).Body;
+            PositionAt(point);
+        }
         if (!Visible) Show();
-        if (!ContainsFocus) Activate();
+        if (!Visible) return;
+        if (!IsOfflinePreview)
+        {
+            SetForegroundWindow(Handle);
+            Activate();
+            PostMessageW(Handle, 0 /* WM_NULL */, 0, 0);
+        }
+        initialForeground = IsOfflinePreview ? 0 : GetForegroundWindow();
+        if (Visible && initialForeground != Handle) fallback.Start();
     }
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
-        base.OnDpiChanged(e);
         e.Cancel = true; // The suggested bounds can extend behind a taskbar. Recalculate from the anchor instead.
+        base.OnDpiChanged(e);
+        Font = UiTheme.For(this).Body;
         if (anchor is Point point) PositionAt(point);
         else ClientSize = PreferredMenuSize;
+        Invalidate();
     }
 
     private void ClearSelection()
@@ -122,11 +174,54 @@ internal sealed class TrayPopupMenu : ChromeForm
         SetHighlight(null);
     }
 
-    private void Dismiss()
+    internal void Dismiss()
     {
+        fallback.Stop();
         anchor = null;
         ClearSelection();
-        if (Visible) Hide();
+        if (Capture) Capture = false;
+        if (!Visible) return;
+        Hide();
+        if (IsHandleCreated) PostMessageW(Handle, 0 /* WM_NULL */, 0, 0);
+    }
+
+    private void PollForeground(object? sender, EventArgs e)
+    {
+        if (!Visible || IsOfflinePreview) return;
+        bool outsidePress = !Bounds.Contains(Cursor.Position) &&
+            (GetAsyncKeyState(0x01) < 0 || GetAsyncKeyState(0x02) < 0 || GetAsyncKeyState(0x04) < 0);
+        CheckFallback(GetForegroundWindow(), outsidePress);
+    }
+
+    internal void CheckFallback(nint foreground, bool outsidePress)
+    {
+        if (!Visible || !fallback.Enabled) return;
+        // Foreground ownership may be granted asynchronously. OnDeactivate then takes over.
+        if (outsidePress || (foreground != initialForeground && foreground != Handle)) Dismiss();
+        else if (foreground == Handle) fallback.Stop();
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        if (!Visible) fallback.Stop();
+        base.OnVisibleChanged(e);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) fallback.Dispose();
+        base.Dispose(disposing);
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == 0x001F /* WM_CANCELMODE */ && Visible && !Disposing)
+        {
+            Dismiss();
+            m.Result = 0;
+            return;
+        }
+        base.WndProc(ref m);
     }
 
     protected override void OnDeactivate(EventArgs e)
@@ -243,10 +338,28 @@ internal sealed class TrayPopupMenu : ChromeForm
     // Derive paint and hit geometry from the same client size. On short displays tighten the rows
     // first so the two lines in the header stay readable at high display scales.
     private int HeaderPixels => Math.Min(UiTheme.ScaleLogical(this, HeaderHeight), ClientSize.Height / 4);
-    private int X(int logical) => (int)Math.Round((double)logical * ClientSize.Width / LogicalMenuWidth);
+    private int X(int logical) => Math.Min(UiTheme.ScaleLogical(this, logical), (int)Math.Round((double)logical * ClientSize.Width / MenuWidth));
     private int Y(int logical) => (int)Math.Round((double)logical * HeaderPixels / HeaderHeight);
     private int RowOffset(int logical) => (int)Math.Round((double)logical * (ClientSize.Height - HeaderPixels) / (MenuHeight - HeaderHeight));
     private int Scaled(int logical) => Math.Min(X(logical), Y(logical));
+
+    internal Rectangle BadgeBounds
+    {
+        get
+        {
+            int right = ClientSize.Width - X(18);
+            int width = X(20) + TextWidth(GuardState, UiTheme.For(this).SmallBold) + X(10);
+            return Rectangle.FromLTRB(right - width, Y(12), right, Y(34));
+        }
+    }
+
+    internal Rectangle BadgeTextBounds => BadgeTextArea(BadgeBounds);
+    private Rectangle BadgeTextArea(Rectangle badge) =>
+        Rectangle.FromLTRB(badge.Left + X(20), badge.Top, badge.Right - X(8), badge.Bottom);
+    internal Rectangle TitleBounds => TitleArea(BadgeBounds);
+    private Rectangle TitleArea(Rectangle badge) => Rectangle.FromLTRB(X(60), Y(10), badge.Left - X(6), Y(35));
+    internal Rectangle ShortcutBounds => HintArea(GetItemBounds(VaultCommand.Rescue));
+    private Rectangle HintArea(Rectangle row) => Rectangle.FromLTRB(X(168), row.Top, ClientSize.Width - X(23), row.Bottom);
 
     internal Rectangle GetItemBounds(VaultCommand command)
     {
@@ -281,11 +394,12 @@ internal sealed class TrayPopupMenu : ChromeForm
 
     private void DrawHeader(Graphics g)
     {
+        var fonts = UiTheme.For(this);
         int icon = Scaled(32);
         if (icon > 0) g.DrawIcon(AppIcon.Shared, new Rectangle(X(34) - icon / 2, Y(34) - icon / 2, icon, icon));
-        int right = ClientSize.Width - X(18);
-        var badge = Rectangle.FromLTRB(right - X(90), Y(12), right, Y(34));
-        Color state = !status.Enabled ? UiTheme.TextMuted : status.Quiet ? UiTheme.Violet : UiTheme.Accent;
+        var badge = BadgeBounds;
+        Color state = status.DisplayOffOrLocked ? UiTheme.Sky : !status.Enabled ? UiTheme.TextMuted :
+            status.Quiet ? UiTheme.Violet : UiTheme.Accent;
         using (var path = UiTheme.RoundedRect(badge, badge.Height / 2F))
         using (var tint = new SolidBrush(UiTheme.Blend(BackColor, state, 0.10F)))
         using (var dot = new SolidBrush(state))
@@ -294,18 +408,28 @@ internal sealed class TrayPopupMenu : ChromeForm
             int d = Scaled(6);
             g.FillEllipse(dot, badge.Left + X(12) - d / 2, Y(23) - d / 2, d, d);
         }
-        TextRenderer.DrawText(g, guardState, UiTheme.SmallBold,
-            Rectangle.FromLTRB(badge.Left + X(20), badge.Top, badge.Right - X(6), badge.Bottom), state, TextFlags);
-        TextRenderer.DrawText(g, Text, UiTheme.Subheading, Rectangle.FromLTRB(X(60), Y(10), badge.Left - X(6), Y(35)),
-            UiTheme.Text, TextFlags);
-        TextRenderer.DrawText(g, summary, UiTheme.Small, Rectangle.FromLTRB(X(60), Y(35), right, Y(56)),
-            status.Drifted > 0 || status.Abnormal > 0 ? UiTheme.Amber : UiTheme.TextMuted, TextFlags);
+        TextRenderer.DrawText(g, GuardState, fonts.SmallBold, BadgeTextArea(badge), state, TextFlags);
+        TextRenderer.DrawText(g, Text, fonts.Subheading, TitleArea(badge), UiTheme.Text, TextFlags);
+
+        int x = X(60);
+        void DrawPart(string text, Color color)
+        {
+            if (x >= badge.Right) return;
+            TextRenderer.DrawText(g, text, fonts.Small, Rectangle.FromLTRB(x, Y(35), badge.Right, Y(56)), color, TextFlags);
+            x += TextWidth(text, fonts.Small);
+        }
+        DrawPart(rememberedText, UiTheme.TextMuted);
+        DrawPart(" · ", UiTheme.TextMuted);
+        DrawPart(driftText, status.Drifted > 0 ? UiTheme.Amber : UiTheme.TextMuted);
+        DrawPart(" · ", UiTheme.TextMuted);
+        DrawPart(abnormalText, status.Abnormal > 0 ? UiTheme.Danger : UiTheme.TextMuted);
     }
 
     private void DrawItem(Graphics g, VaultCommand command, Rectangle row)
     {
         bool enabled = IsItemEnabled(command), hot = Highlighted == command;
-        bool primary = command is VaultCommand.Open or VaultCommand.Rescue;
+        bool primary = command == VaultCommand.Open;
+        var fonts = UiTheme.For(this);
         Color accent = command == VaultCommand.Exit ? UiTheme.Danger : UiTheme.Accent;
         if (hot)
         {
@@ -317,22 +441,21 @@ internal sealed class TrayPopupMenu : ChromeForm
             g.DrawPath(line, path);
         }
         Color text = !enabled ? UiTheme.TextDim : primary || command == VaultCommand.Exit ? accent : UiTheme.Text;
-        Color icon = !enabled ? UiTheme.TextDim : primary || hot || command == VaultCommand.Exit ? accent : UiTheme.TextMuted;
+        Color icon = !enabled ? UiTheme.TextDim : primary || hot || command is VaultCommand.Exit or VaultCommand.Rescue ? accent : UiTheme.TextMuted;
         int center = row.Top + row.Height / 2;
         UiTheme.DrawCommandIcon(g, command, X(30), center, Math.Min(Scaled(20), RowOffset(28)), icon);
         int right = ClientSize.Width - X(23);
         string hint = command switch
         {
             VaultCommand.Rescue => RescueShortcut,
-            VaultCommand.Restore => driftHint,
+            VaultCommand.Restore when status.Drifted > 0 => driftText,
             VaultCommand.Undo when !enabled => "暂无记录",
             _ => ""
         };
         if (hint.Length > 0)
         {
-            Color color = !enabled ? UiTheme.TextDim : command == VaultCommand.Restore ? UiTheme.Amber : UiTheme.TextMuted;
-            TextRenderer.DrawText(g, hint, UiTheme.Small, Rectangle.FromLTRB(X(168), row.Top, right, row.Bottom),
-                color, TextFlags | TextFormatFlags.Right);
+            Color color = !enabled ? UiTheme.TextDim : command == VaultCommand.Restore ? UiTheme.Amber : ShortcutColor;
+            TextRenderer.DrawText(g, hint, fonts.Small, HintArea(row), color, TextFlags | TextFormatFlags.Right);
             right = X(161);
         }
         else if (command is VaultCommand.Open or VaultCommand.Guard)
@@ -345,7 +468,7 @@ internal sealed class TrayPopupMenu : ChromeForm
             right -= X(18);
         }
         bool compact = row.Height < UiTheme.ScaleLogical(this, 21);
-        var font = compact ? (primary ? UiTheme.SmallBold : UiTheme.Small) : (primary ? UiTheme.BodyBold : UiTheme.Body);
+        var font = compact ? (primary ? fonts.SmallBold : fonts.Small) : (primary ? fonts.BodyBold : fonts.Body);
         TextRenderer.DrawText(g, Caption(command), font,
             Rectangle.FromLTRB(X(52), row.Top, right, row.Bottom), text, TextFlags);
     }
@@ -384,12 +507,28 @@ internal sealed class TrayPopupMenu : ChromeForm
             !menu.Visible ? AccessibleStates.Invisible :
             !menu.IsItemEnabled(command) ? AccessibleStates.Unavailable :
             menu.Highlighted == command ? AccessibleStates.Focusable | AccessibleStates.Focused : AccessibleStates.Focusable;
+        public override string? Description => command == VaultCommand.Rescue ? menu.RescueShortcut : null;
         public override string? KeyboardShortcut =>
-            command == VaultCommand.Rescue && menu.RescueShortcut != "未设快捷键" ? menu.RescueShortcut : null;
+            command == VaultCommand.Rescue ? menu.RegisteredShortcut : null;
         public override string DefaultAction => "执行";
         public override void DoDefaultAction()
         {
             if (menu.Visible) menu.InvokeItem(command);
         }
     }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowEnabled(nint hwnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(nint hwnd);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PostMessageW(nint hwnd, uint message, nint wParam, nint lParam);
+
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int virtualKey);
 }

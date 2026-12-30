@@ -19,6 +19,14 @@ internal static class CollectionDialog
     // Render the same controls without constructing a file operation engine or querying Explorer.
     internal static void RenderPreview(string path, CollectionPreset? preset = null)
     {
+        using var dialog = CreatePreviewWindow(preset);
+        dialog.RenderOfflinePreview(path);
+    }
+
+    internal static ChromeForm CreatePreview() => CreatePreviewWindow(null);
+
+    private static CollectionWindow CreatePreviewWindow(CollectionPreset? preset)
+    {
         if (preset is null)
         {
             string[] items = ["项目草图", "设计规范.pdf", "素材清单.xlsx", "交付文件", "会议纪要.docx"];
@@ -30,8 +38,9 @@ internal static class CollectionDialog
                     items.Select((name, i) => new CollectionIcon(name, name, 32, 24 + i * 96)).ToList(), false)
             ]);
         }
-        using var dialog = new CollectionWindow(null, preset);
-        dialog.RenderOfflinePreview(path);
+        var dialog = new CollectionWindow(null, preset);
+        dialog.PrepareOfflinePreview();
+        return dialog;
     }
 
     /// <summary>
@@ -114,12 +123,48 @@ internal static class CollectionDialog
     /// <summary>Shared progress window for undo and resumed rollbacks; it cannot be closed while files are moving.</summary>
     internal sealed class OperationWindow : ChromeForm
     {
-        private bool running = true;
+        private bool running;
 
         [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         public CollectionResult? Result { get; private set; }
 
-        public OperationWindow(string title, string message, LayoutStore store, Func<CollectionResult> work) : base()
+        // Only a real operation registers Shown. Layout checks never queue an STA worker.
+        internal static OperationWindow CreatePreview()
+        {
+            var dialog = new OperationWindow("撤回上次收纳", "正在核对原路径、移回文件并恢复图标位置…");
+            dialog.PrepareOfflinePreview();
+            return dialog;
+        }
+
+        public OperationWindow(string title, string message, LayoutStore store, Func<CollectionResult> work)
+            : this(title, message)
+        {
+            running = true;
+            FormClosing += (_, e) => { if (running) e.Cancel = true; };
+            Shown += async (_, _) =>
+            {
+                if (IsDisposed || Disposing) return;
+                try
+                {
+                    var result = await RunOnSta(work, background: false);
+                    if (!IsDisposed && !Disposing) Result = result;
+                }
+                catch (Exception e)
+                {
+                    if (IsDisposed || Disposing) return;
+                    store.AppendActivityLog(Text + "未完成：" + e);
+                    running = false;
+                    VaultDialog.Show(this, e.Message, Text + "未完成", DialogKind.Warning);
+                }
+                finally
+                {
+                    running = false;
+                    if (!IsDisposed && !Disposing) Close();
+                }
+            };
+        }
+
+        private OperationWindow(string title, string message)
         {
             SuspendLayout();
             Text = title;
@@ -146,22 +191,6 @@ internal static class CollectionDialog
             note.Margin = new Padding(0, 6, 0, 0);
             root.Controls.Add(note, 0, 3);
             Controls.Add(root);
-            FormClosing += (_, e) => { if (running) e.Cancel = true; };
-            Shown += async (_, _) =>
-            {
-                try { Result = await RunOnSta(work, background: false); }
-                catch (Exception e)
-                {
-                    store.AppendActivityLog(Text + "未完成：" + e);
-                    running = false;
-                    VaultDialog.Show(this, e.Message, Text + "未完成", DialogKind.Warning);
-                }
-                finally
-                {
-                    running = false;
-                    Close();
-                }
-            };
             ResumeLayout(false);
             PerformLayout();
         }
@@ -422,6 +451,7 @@ internal static class CollectionDialog
             Controls.Add(root);
 
             var heading = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, BackColor = UiTheme.Background, Margin = new Padding(0, 0, 0, 8) };
+            heading.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             heading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             heading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             heading.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -774,7 +804,6 @@ internal static class CollectionDialog
         {
             try
             {
-                PrepareOfflinePreview();
                 Show();
                 UiTheme.FitLastColumn(files);
                 SavePreviewPng(path);
