@@ -147,7 +147,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 .\DesktopLayoutVault.exe --render-history-preview C:\Temp\history-100.png --preview-scale 1.0
 ```
 
-- `--self-test`：在独立临时目录与非切换独立测试桌面中执行全部 **223 项**离线回归自测（原 179 项桌面布局、外屏收纳、异常窗口恢复、窗口防漂移/预设/撤回与性能稳定性测试 + 新增 44 项无边框圆角窗体、125%/150%/200% 真实 DPI 缩放、Win10/Win11 双路径、自定义托盘菜单、原生 COM UIA 客户端及全程序集 P/Invoke 预链接校验），完成后自动清理 `%TEMP%` 临时工作目录，报告输出至 `%TEMP%\DesktopLayoutVault-self-test-result.json`（可用 `DESKTOP_LAYOUT_VAULT_TEST_REPORT` 指定路径）。
+- `--self-test`：在独立临时目录中执行全部 **224 项**离线回归自测（原 179 项桌面布局、外屏收纳、异常窗口恢复、窗口防漂移/预设/撤回与性能稳定性测试 + 新增 45 项无边框圆角窗体、125%/150%/200% 真实 DPI 缩放、Win10/Win11 双路径、自定义托盘菜单、原生 COM UIA 客户端、STA 封送、句柄销毁时断开 Provider 及全程序集 P/Invoke 预链接校验）。原生窗口测试使用零不透明度 `WS_EX_NOACTIVATE` 临时测试窗与线程级 `WH_CBT` 激活拦截，不抢焦点且不触碰真实桌面图标。完成后自动清理 `%TEMP%` 临时工作目录，报告输出至 `%TEMP%\DesktopLayoutVault-self-test-result.json`（可用 `DESKTOP_LAYOUT_VAULT_TEST_REPORT` 指定路径）。
 - `--render-*`：全部 7 类预览命令默认自动创建并清理临时隔离数据目录，使用模拟数据与 `--preview-scale`（1.0–2.5）输出透明圆角 PNG 与 JSON 报告，绝不读取或修改真实桌面及数据目录；`--render-rescue-preview` 另支持 `--rescue-subtab 0..3` 指定子页。
 - `--verify-restore`：严格只读预检当前桌面恢复可行性，不移动桌面图标，也不修改数据目录。
 - `--exit-running`：通知正在运行的托盘实例在空闲时平滑退出（供升级脚本调用）。

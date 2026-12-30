@@ -1,11 +1,12 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace DesktopLayoutVault;
 
 /// <summary>Client-drawn chrome. The title and the resize gutters have no child HWNDs.</summary>
-internal class ChromeForm : Form
+internal partial class ChromeForm : Form
 {
     internal const int HTCLIENT = 1, HTCAPTION = 2, HTLEFT = 10, HTRIGHT = 11, HTTOP = 12,
         HTTOPLEFT = 13, HTTOPRIGHT = 14, HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
@@ -22,6 +23,11 @@ internal class ChromeForm : Form
     private float designDpi = 96F;
     private Size requestedMinimum;
     private CaptionProvider? captionProvider;
+    private int handleThreadId;
+    private bool HasLiveHandle => handleThreadId == Environment.CurrentManagedThreadId &&
+        IsHandleCreated && !Disposing && !IsDisposed;
+    private Action<string>? observeProviderCall;
+    private Action<IRawElementProviderSimple, int>? observeDisconnect;
     protected bool IsOfflinePreview => offline;
     internal bool CaptionActive { get; private set; }
     internal bool HasHotButton => hot != CaptionAction.None;
@@ -127,8 +133,7 @@ internal class ChromeForm : Form
     {
         switch (m.Msg)
         {
-            case WM_GETOBJECT when (int)m.LParam == RootObjectId &&
-                ButtonCount > 0 && IsHandleCreated && !Disposing && !IsDisposed:
+            case WM_GETOBJECT when (int)m.LParam == RootObjectId && HasLiveHandle && ButtonCount > 0:
                 // WinForms' default UIA fragment only enumerates real child HWNDs.
                 captionProvider ??= new CaptionProvider(this, m.HWnd);
                 m.Result = UiaReturnRawElementProvider(m.HWnd, m.WParam, m.LParam, captionProvider);
@@ -183,6 +188,7 @@ internal class ChromeForm : Form
 
     protected override void OnHandleCreated(EventArgs e)
     {
+        handleThreadId = Environment.CurrentManagedThreadId;
         base.OnHandleCreated(e);
         // The derived form's 96-DPI controls and absolute table styles must exist
         // before WinForms consumes the design dimensions. Never repeat on recreation.
@@ -211,7 +217,11 @@ internal class ChromeForm : Form
 
     protected override void OnHandleDestroyed(EventArgs e)
     {
+        var oldProvider = captionProvider;
         captionProvider = null;
+        // COM can reenter WM_GETOBJECT while WinForms still reports a live handle.
+        handleThreadId = 0;
+        oldProvider?.Disconnect();
         base.OnHandleDestroyed(e);
     }
 
@@ -431,7 +441,8 @@ internal class ChromeForm : Form
     private const int InvokePatternId = 10000, ButtonControlTypeId = 50000;
     private const int ControlTypePropertyId = 30003, NamePropertyId = 30005, IsEnabledPropertyId = 30010,
         IsControlElementPropertyId = 30016, IsContentElementPropertyId = 30017, IsOffscreenPropertyId = 30022;
-    private enum ProviderOptions { ServerSideProvider = 2 }
+    [Flags]
+    private enum ProviderOptions { ServerSideProvider = 2, UseComThreading = 0x20 }
     private enum NavigateDirection { Parent, NextSibling, PreviousSibling, FirstChild, LastChild }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -451,6 +462,9 @@ internal class ChromeForm : Form
 
     [DllImport("UIAutomationCore.dll", ExactSpelling = true)]
     private static extern int UiaHostProviderFromHwnd(nint hwnd, out IRawElementProviderSimple? provider);
+
+    [DllImport("UIAutomationCore.dll", ExactSpelling = true)]
+    private static extern int UiaDisconnectProvider([MarshalAs(UnmanagedType.Interface)] IRawElementProviderSimple provider);
 
     // UIAutomationCore.h defines independent IUnknown vtables. In particular,
     // Navigate and ElementProviderFromPoint each occupy slot 3 of their own interface.
@@ -473,9 +487,9 @@ internal class ChromeForm : Form
         int[]? GetRuntimeId();
         UiaRect BoundingRectangle { get; }
         [return: MarshalAs(UnmanagedType.SafeArray, SafeArraySubType = VarEnum.VT_UNKNOWN)]
-        IRawElementProviderFragmentRoot[]? GetEmbeddedFragmentRoots();
+        IRawElementProviderSimple[]? GetEmbeddedFragmentRoots();
         void SetFocus();
-        IRawElementProviderFragmentRoot FragmentRoot { get; }
+        IRawElementProviderFragmentRoot? FragmentRoot { get; }
     }
 
     [ComImport, Guid("620ce2a5-ab8f-40a9-86cb-de3c75599b58"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -494,16 +508,19 @@ internal class ChromeForm : Form
     // The UIA fragment supplies just the virtual buttons. The host provider
     // continues to expose the window's real child controls and window patterns.
     [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
-    private sealed class CaptionProvider : IRawElementProviderSimple, IRawElementProviderFragment, IRawElementProviderFragmentRoot
+    private sealed class CaptionProvider : StandardOleMarshalObject, IRawElementProviderSimple,
+        IRawElementProviderFragment, IRawElementProviderFragmentRoot
     {
         private readonly ChromeForm form;
-        private readonly nint hwnd;
         private readonly ButtonProvider[] buttons;
+        private IRawElementProviderSimple? host;
+        private int disconnectThread;
 
         internal CaptionProvider(ChromeForm form, nint hwnd)
         {
             this.form = form;
-            this.hwnd = hwnd;
+            // Keep the host identity for disconnect without looking up a dying or recycled HWND.
+            if (UiaHostProviderFromHwnd(hwnd, out host) < 0) host = null;
             // Resolve WinForms accessibility objects on the owning WM_GETOBJECT thread.
             var tree = form.AccessibilityObject;
             buttons = new ButtonProvider[form.ButtonCount];
@@ -511,20 +528,54 @@ internal class ChromeForm : Form
                 buttons[i] = new ButtonProvider(this, tree.GetChild(i)!, i);
         }
 
-        private bool IsAvailable => form.captionProvider == this && form.IsHandleCreated && !form.Disposing && !form.IsDisposed;
-        internal ButtonProvider? At(int index) => (uint)index < buttons.Length ? buttons[index] : null;
-        public ProviderOptions ProviderOptions => ProviderOptions.ServerSideProvider;
-        public IRawElementProviderSimple? HostRawElementProvider =>
-            IsAvailable && UiaHostProviderFromHwnd(hwnd, out var host) >= 0 ? host : null;
-        public object? GetPatternProvider(int patternId) => null;
-        public object? GetPropertyValue(int propertyId) => propertyId == NamePropertyId && IsAvailable ? form.Text : null;
-        public UiaRect BoundingRectangle => default;
-        public IRawElementProviderFragmentRoot FragmentRoot => this;
-        public int[]? GetRuntimeId() => null;
-        public IRawElementProviderFragmentRoot[]? GetEmbeddedFragmentRoots() => null;
-        public void SetFocus() { }
-        public IRawElementProviderFragment? GetFocus() => null;
-        public IRawElementProviderFragment? Navigate(NavigateDirection direction) => direction switch
+        internal void Disconnect()
+        {
+            void DisconnectOne(IRawElementProviderSimple provider)
+            {
+                int result = UiaDisconnectProvider(provider);
+                form.observeDisconnect?.Invoke(provider, result);
+            }
+            try
+            {
+                disconnectThread = Environment.CurrentManagedThreadId;
+                foreach (var button in buttons) DisconnectOne(button);
+                DisconnectOne(this);
+            }
+            catch (DllNotFoundException) { }
+            catch (EntryPointNotFoundException) { }
+            finally
+            {
+                disconnectThread = 0;
+                host = null;
+            }
+        }
+
+        internal bool IsAvailable(bool identityOnly = false, [CallerMemberName] string member = "")
+        {
+            form.observeProviderCall?.Invoke(member);
+            // UiaDisconnectProvider synchronously resolves the runtime ID via the fragment root
+            // and host. Only this immutable identity is available to the disconnecting STA.
+            return (form.captionProvider == this && form.HasLiveHandle) ||
+                (identityOnly && disconnectThread == Environment.CurrentManagedThreadId);
+        }
+
+        // Only constants and provider references may be passed here. Guard live control reads in place.
+        internal T? IfAvailable<T>(T? value, [CallerMemberName] string member = "") =>
+            IsAvailable(member: member) ? value : default;
+
+        internal ButtonProvider? At(int index) => IsAvailable() && (uint)index < buttons.Length ? buttons[index] : null;
+        public ProviderOptions ProviderOptions => IsAvailable(identityOnly: true) ?
+            ProviderOptions.ServerSideProvider | ProviderOptions.UseComThreading : default;
+        public IRawElementProviderSimple? HostRawElementProvider => IsAvailable(identityOnly: true) ? host : null;
+        public object? GetPatternProvider(int patternId) => IfAvailable<object>(null);
+        public object? GetPropertyValue(int propertyId) => IsAvailable() && propertyId == NamePropertyId ? form.Text : null;
+        public UiaRect BoundingRectangle => IfAvailable(default(UiaRect));
+        public IRawElementProviderFragmentRoot? FragmentRoot => IfAvailable(this);
+        public int[]? GetRuntimeId() => IfAvailable<int[]>(null);
+        public IRawElementProviderSimple[]? GetEmbeddedFragmentRoots() => IfAvailable<IRawElementProviderSimple[]>(null);
+        public void SetFocus() => IsAvailable(); // The caption never takes keyboard focus.
+        public IRawElementProviderFragment? GetFocus() => IfAvailable<IRawElementProviderFragment>(null);
+        public IRawElementProviderFragment? Navigate(NavigateDirection direction) => !IsAvailable() ? null : direction switch
         {
             NavigateDirection.FirstChild => At(0),
             NavigateDirection.LastChild => At(buttons.Length - 1),
@@ -532,17 +583,18 @@ internal class ChromeForm : Form
         };
         public IRawElementProviderFragment? ElementProviderFromPoint(double x, double y)
         {
+            if (!IsAvailable()) return null;
             foreach (var button in buttons)
                 if (button.BoundingRectangle.Contains(x, y)) return button;
             return null;
         }
         internal void Invoke(AccessibleObject item)
         {
-            if (!IsAvailable) return;
+            if (!IsAvailable()) return;
             try
             {
                 // The HWND can be destroyed or recreated before the callback runs.
-                form.BeginInvoke(() => { if (IsAvailable) item.DoDefaultAction(); });
+                form.BeginInvoke(() => { if (IsAvailable()) item.DoDefaultAction(); });
             }
             catch (ObjectDisposedException) { }
             catch (InvalidOperationException) { }
@@ -551,12 +603,13 @@ internal class ChromeForm : Form
 
     [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
     private sealed class ButtonProvider(CaptionProvider root, AccessibleObject item, int index)
-        : IRawElementProviderSimple, IRawElementProviderFragment, IInvokeProvider
+        : StandardOleMarshalObject, IRawElementProviderSimple, IRawElementProviderFragment, IInvokeProvider
     {
-        public ProviderOptions ProviderOptions => ProviderOptions.ServerSideProvider;
-        public IRawElementProviderSimple? HostRawElementProvider => null;
-        public object? GetPatternProvider(int patternId) => patternId == InvokePatternId ? this : null;
-        public object? GetPropertyValue(int propertyId) => propertyId switch
+        public ProviderOptions ProviderOptions => root.IsAvailable(identityOnly: true) ?
+            ProviderOptions.ServerSideProvider | ProviderOptions.UseComThreading : default;
+        public IRawElementProviderSimple? HostRawElementProvider => root.IfAvailable<IRawElementProviderSimple>(null);
+        public object? GetPatternProvider(int patternId) => root.IsAvailable() && patternId == InvokePatternId ? this : null;
+        public object? GetPropertyValue(int propertyId) => !root.IsAvailable() ? null : propertyId switch
         {
             ControlTypePropertyId => ButtonControlTypeId,
             NamePropertyId => item.Name,
@@ -565,19 +618,22 @@ internal class ChromeForm : Form
             IsControlElementPropertyId or IsContentElementPropertyId => true,
             _ => null
         };
-        public UiaRect BoundingRectangle => new(item.Bounds);
-        public IRawElementProviderFragmentRoot FragmentRoot => root;
-        public int[] GetRuntimeId() => [AppendRuntimeId, index + 1];
-        public IRawElementProviderFragmentRoot[]? GetEmbeddedFragmentRoots() => null;
-        public void SetFocus() { }
-        public IRawElementProviderFragment? Navigate(NavigateDirection direction) => direction switch
+        public UiaRect BoundingRectangle => root.IsAvailable() ? new(item.Bounds) : default;
+        public IRawElementProviderFragmentRoot? FragmentRoot => root.IsAvailable(identityOnly: true) ? root : null;
+        public int[]? GetRuntimeId() => root.IsAvailable(identityOnly: true) ? [AppendRuntimeId, index + 1] : null;
+        public IRawElementProviderSimple[]? GetEmbeddedFragmentRoots() => root.IfAvailable<IRawElementProviderSimple[]>(null);
+        public void SetFocus() => root.IsAvailable();
+        public IRawElementProviderFragment? Navigate(NavigateDirection direction) => !root.IsAvailable() ? null : direction switch
         {
             NavigateDirection.Parent => root,
             NavigateDirection.NextSibling => root.At(index + 1),
             NavigateDirection.PreviousSibling => root.At(index - 1),
             _ => null
         };
-        public void Invoke() => root.Invoke(item);
+        public void Invoke()
+        {
+            if (root.IsAvailable()) root.Invoke(item);
+        }
     }
 
     private sealed class CaptionAccessibility(ChromeForm form, CaptionAction action) : AccessibleObject
@@ -594,7 +650,8 @@ internal class ChromeForm : Form
         }
         public override AccessibleRole Role => AccessibleRole.PushButton;
         public override AccessibleObject Parent => form.AccessibilityObject;
-        public override Rectangle Bounds => form.Visible && form.ControlBox && form.WindowState != FormWindowState.Minimized
+        public override Rectangle Bounds => form.HasLiveHandle && form.Visible && form.ControlBox &&
+            form.WindowState != FormWindowState.Minimized
             ? form.RectangleToScreen(form.ButtonRect(action)) : Rectangle.Empty;
         public override AccessibleStates State =>
             Bounds.IsEmpty ? AccessibleStates.Invisible :

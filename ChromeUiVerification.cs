@@ -13,35 +13,8 @@ internal static class ChromeUiVerification
             foreach (Type type in typeof(Program).Assembly.GetTypes()) Marshal.PrelinkAll(type);
         });
 
-        test("chrome-uia-client-caption-and-content", () =>
-        {
-            using var form = new ChromeForm(resizable: true, minimize: true) { Size = new(560, 360) };
-            form.PrepareOfflinePreview();
-            form.Controls.Add(new Button { Text = "普通按钮" });
-            form.Show();
-            var handle = form.Handle;
-            // A UIA client runs on an MTA thread. Pump only the isolated self-test
-            // queue so Windows can marshal provider requests to the owning STA.
-            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var worker = new Thread(() =>
-            {
-                try { VerifyUiaButtons(handle); completion.SetResult(); }
-                catch (Exception e) { completion.SetException(e); }
-            }) { IsBackground = true, Name = "Caption UIA client" };
-            worker.SetApartmentState(ApartmentState.MTA);
-            worker.Start();
-            var client = completion.Task;
-            long deadline = Environment.TickCount64 + 8000;
-            while ((!client.IsCompleted || (client.IsCompletedSuccessfully && form.WindowState != FormWindowState.Maximized))
-                && Environment.TickCount64 < deadline)
-            {
-                Application.DoEvents();
-                Thread.Sleep(5);
-            }
-            Require(client.IsCompleted, "UIA 客户端超时");
-            client.GetAwaiter().GetResult();
-            Require(form.WindowState == FormWindowState.Maximized && GetActiveWindow() != handle, "UIA 最大化未生效或抢占激活");
-        });
+        test("chrome-uia-client-caption-and-content", () => VerifyUiaClient(destroy: false));
+        test("chrome-uia-destroy-handle-disconnect", () => VerifyUiaClient(destroy: true));
 
         test("chrome-dpi-performautoscale-150", () => AtScale(1F, () =>
         {
@@ -567,12 +540,73 @@ internal static class ChromeUiVerification
         }
     }
 
-    private static void VerifyUiaButtons(nint handle)
+    private static void VerifyUiaClient(bool destroy)
+    {
+        bool previous = Control.CheckForIllegalCrossThreadCalls;
+        int illegalCalls = 0;
+        void CountIllegalCalls(object? sender, System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs e)
+        {
+            // COM may translate a thrown WinForms exception into an HRESULT.
+            if (e.Exception is InvalidOperationException { TargetSite.Name: "get_Handle" })
+                Interlocked.Increment(ref illegalCalls);
+        }
+        try
+        {
+            Control.CheckForIllegalCrossThreadCalls = true;
+            AppDomain.CurrentDomain.FirstChanceException += CountIllegalCalls;
+            using var form = new ChromeForm.UiaProbeForm { Size = new(560, 360) };
+            form.PrepareOfflinePreview();
+            form.Controls.Add(new Button { Text = "普通按钮" });
+            form.Show();
+            var handle = form.Handle;
+            var ui = SynchronizationContext.Current as WindowsFormsSynchronizationContext
+                ?? throw new InvalidOperationException("UIA 自测缺少 WinForms 同步上下文");
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var worker = new Thread(() =>
+            {
+                try
+                {
+                    Require(Thread.CurrentThread.GetApartmentState() == ApartmentState.MTA, "UIA 客户端未运行在 MTA");
+                    VerifyUiaButtons(handle, ui, form, destroy);
+                    completion.SetResult();
+                }
+                catch (Exception e) { completion.SetException(e); }
+            }) { IsBackground = true, Name = "Caption UIA client" };
+            worker.SetApartmentState(ApartmentState.MTA);
+            worker.Start();
+            var client = completion.Task;
+            long deadline = Environment.TickCount64 + 10000;
+            // Pump COM calls and BeginInvoke on the HWND's STA, including during RCW release.
+            while ((!client.IsCompleted || (client.IsCompletedSuccessfully && !destroy &&
+                form.WindowState != FormWindowState.Maximized)) && Environment.TickCount64 < deadline)
+            {
+                Application.DoEvents();
+                Thread.Sleep(5);
+            }
+            Require(client.IsCompleted, "UIA 客户端超时");
+            client.GetAwaiter().GetResult();
+            Application.DoEvents();
+            Require(illegalCalls == 0, $"UIA 引发 {illegalCalls} 次跨线程句柄访问异常");
+            Require(form.CallbacksOnSta, "未在宿主 STA 收到全部 UIA 回调");
+            Require(GetActiveWindow() != handle, "UIA 测试抢占激活");
+            if (destroy)
+                Require(form.IsDisposed && !form.IsHandleCreated && form.HandleCreations == 1, "UIA 访问重建了已销毁的 HWND");
+            else
+                Require(form.WindowState == FormWindowState.Maximized && form.InvokeObserved, "未在 STA 调用 UIA 最大化");
+        }
+        finally
+        {
+            AppDomain.CurrentDomain.FirstChanceException -= CountIllegalCalls;
+            Control.CheckForIllegalCrossThreadCalls = previous;
+        }
+    }
+
+    private static void VerifyUiaButtons(nint handle, WindowsFormsSynchronizationContext ui, ChromeForm.UiaProbeForm form, bool destroy)
     {
         const int TreeScopeChildren = 2, BoundingRectanglePropertyId = 30001, ControlTypePropertyId = 30003, NamePropertyId = 30005;
-        const int ButtonControlTypeId = 50000, InvokePatternId = 10000;
+        const int IsOffscreenPropertyId = 30022, ButtonControlTypeId = 50000, InvokePatternId = 10000;
 
-        // Keep the client RCWs on this MTA and release them before the STA destroys the HWND.
+        // All client RCWs, including those kept across DestroyHandle and Dispose, stay on this MTA.
         var references = new Stack<object>();
         T Track<T>(T reference) where T : class
         {
@@ -584,7 +618,8 @@ internal static class ChromeUiVerification
             var client = Track((IUIAutomation)new CUIAutomation());
             var root = Track(client.ElementFromHandle(handle));
             var children = Track(root.FindAll(TreeScopeChildren, Track(client.CreateTrueCondition())));
-            var buttons = new Dictionary<string, IUIAutomationInvokePattern>();
+            var buttons = new Dictionary<string, (IUIAutomationElement Element, IUIAutomationInvokePattern Pattern, Point Center)>();
+            var runtimeIds = new List<int[]> { root.GetRuntimeId() };
             for (int i = 0, count = children.GetLength(); i < count; i++)
             {
                 var child = Track(children.GetElement(i));
@@ -592,20 +627,65 @@ internal static class ChromeUiVerification
                     child.GetCurrentPropertyValue(NamePropertyId) is string name &&
                     child.GetCurrentPattern(InvokePatternId) is IUIAutomationInvokePattern invoke)
                 {
-                    buttons.Add(name, Track(invoke));
+                    Track(invoke);
+                    var center = Point.Empty;
                     if (name is "最小化" or "最大化" or "关闭")
-                        Require(child.GetCurrentPropertyValue(BoundingRectanglePropertyId) is double[] { Length: 4 } rect &&
-                            rect[2] > 0 && rect[3] > 0, $"UIA 标题栏按钮 {name} 的边界无效");
+                    {
+                        var rect = child.GetCurrentPropertyValue(BoundingRectanglePropertyId) as double[];
+                        Require(rect is { Length: 4 } && rect[2] > 0 && rect[3] > 0 &&
+                            child.GetCurrentPropertyValue(IsOffscreenPropertyId) is false, $"UIA 标题栏按钮 {name} 的边界或状态无效");
+                        center = new Point((int)(rect![0] + rect[2] / 2), (int)(rect[1] + rect[3] / 2));
+                        Require(!SystemInformation.VirtualScreen.Contains(center), "UIA 测试点应在真实屏幕之外");
+                        int hr = client.ElementFromPoint(center, out var hit);
+                        if (hit != null) Track(hit);
+                        Require(hr == 0 && hit != null && client.CompareElements(child, hit), $"UIA 命中 {name} 失败 0x{hr:X8}");
+                        runtimeIds.Add(child.GetRuntimeId());
+                    }
+                    buttons.Add(name, (child, invoke, center));
                 }
             }
             foreach (string name in new[] { "普通按钮", "最小化", "最大化", "关闭" })
                 Require(buttons.ContainsKey(name), $"UIA 客户端无法调用 {name}");
-            buttons["最大化"].Invoke();
+            if (!destroy)
+            {
+                buttons["最大化"].Pattern.Invoke();
+                return;
+            }
+
+            Action? checkStale = null;
+            ui.Send(_ => checkStale = form.DestroyAndCheckProviders(), null);
+            foreach (bool dispose in new[] { false, true })
+            {
+                if (dispose) ui.Send(_ => form.Dispose(), null);
+                checkStale!();
+                ExpectDisconnected(() => root.GetCurrentPropertyValue(NamePropertyId));
+                foreach (string name in new[] { "最小化", "最大化", "关闭" })
+                {
+                    var (element, pattern, center) = buttons[name];
+                    foreach (int property in new[] { BoundingRectanglePropertyId, IsOffscreenPropertyId, NamePropertyId })
+                        ExpectDisconnected(() => element.GetCurrentPropertyValue(property));
+                    ExpectDisconnected(pattern.Invoke);
+                    int hr = client.ElementFromPoint(center, out var hit);
+                    if (hit != null) Track(hit);
+                    // The desktop can replace the removed HWND at the same physical point.
+                    var hitId = hit?.GetRuntimeId();
+                    Require(hr == ElementNotAvailable || (hr == 0 && (hitId == null || !runtimeIds.Any(id => id.SequenceEqual(hitId)))),
+                        $"销毁后 UIA 仍命中 {name} 0x{hr:X8}");
+                }
+            }
         }
         finally
         {
             foreach (var reference in references) Marshal.ReleaseComObject(reference);
         }
+    }
+
+    private const int ElementNotAvailable = unchecked((int)0x80040201);
+    private static void ExpectDisconnected(Action query)
+    {
+        try { query(); }
+        catch (COMException e) when (e.HResult == ElementNotAvailable) { return; }
+        throw new InvalidOperationException("已断开的 UIA 元素仍可访问");
     }
 
     // UIAutomationClient.h, in IUnknown vtable order. Unused methods reserve slots only.
@@ -615,11 +695,12 @@ internal static class ChromeUiVerification
     [ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IUIAutomation
     {
-        void CompareElements();
+        [return: MarshalAs(UnmanagedType.Bool)]
+        bool CompareElements(IUIAutomationElement first, IUIAutomationElement second);
         void CompareRuntimeIds();
         void GetRootElement();
         IUIAutomationElement ElementFromHandle(nint hwnd);
-        void ElementFromPoint();
+        [PreserveSig] int ElementFromPoint(Point point, out IUIAutomationElement? element);
         void GetFocusedElement();
         void GetRootElementBuildCache();
         void ElementFromHandleBuildCache();
@@ -643,7 +724,8 @@ internal static class ChromeUiVerification
     private interface IUIAutomationElement
     {
         void SetFocus();
-        void GetRuntimeId();
+        [return: MarshalAs(UnmanagedType.SafeArray, SafeArraySubType = VarEnum.VT_I4)]
+        int[] GetRuntimeId();
         void FindFirst();
         IUIAutomationElementArray FindAll(int scope, IUIAutomationCondition condition);
         void FindFirstBuildCache();
@@ -792,8 +874,95 @@ internal static class ChromeUiVerification
     [DllImport("user32.dll")] private static extern nint SendMessage(nint hwnd, int msg, nint wParam, nint lParam);
     [DllImport("user32.dll")] private static extern uint GetGuiResources(nint process, uint flag);
     [DllImport("kernel32.dll")] private static extern nint GetCurrentProcess();
-    private static void Require(bool condition, string message)
+    internal static void Require(bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException(message);
+    }
+}
+
+// Keep access to the actual private COM objects local to this offline probe.
+internal partial class ChromeForm
+{
+    internal sealed class UiaProbeForm : ChromeForm
+    {
+        private readonly int uiThreadId = Thread.CurrentThread.ManagedThreadId;
+        private readonly HashSet<string> calls = [];
+        private int wrongThread;
+        internal int HandleCreations { get; private set; }
+        internal bool CallbacksOnSta => wrongThread == 0 && calls.Contains(nameof(CaptionProvider.Navigate)) &&
+            calls.Contains(nameof(CaptionProvider.ElementProviderFromPoint)) && calls.Contains(nameof(ButtonProvider.GetPropertyValue)) &&
+            calls.Contains(nameof(ButtonProvider.GetPatternProvider)) && calls.Contains(nameof(ButtonProvider.BoundingRectangle));
+        internal bool InvokeObserved => calls.Contains(nameof(ButtonProvider.Invoke));
+
+        internal UiaProbeForm() : base(resizable: true, minimize: true)
+        {
+            observeProviderCall = member =>
+            {
+                if (Thread.CurrentThread.ManagedThreadId != uiThreadId ||
+                    Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
+                    Interlocked.Increment(ref wrongThread);
+                else calls.Add(member);
+            };
+        }
+
+        protected override void CreateHandle()
+        {
+            HandleCreations++;
+            ChromeUiVerification.Require(Thread.CurrentThread.ManagedThreadId == uiThreadId &&
+                Thread.CurrentThread.GetApartmentState() == ApartmentState.STA, "非 UI 线程试图创建 HWND");
+            base.CreateHandle();
+        }
+
+        internal Action DestroyAndCheckProviders()
+        {
+            var root = captionProvider ?? throw new InvalidOperationException("未创建标题栏 Provider");
+            var buttons = Enumerable.Range(0, 3).Select(i => root.At(i)!).ToArray();
+            var items = Enumerable.Range(0, 3).Select(i => AccessibilityObject.GetChild(i)!).ToArray();
+            var point = items[1].Bounds.Location;
+            ChromeUiVerification.Require(CallbacksOnSta && (int)root.ProviderOptions == 0x22 &&
+                buttons.All(b => (int)b.ProviderOptions == 0x22), "UIA 未使用 STA COM 封送");
+            var disconnected = new List<(IRawElementProviderSimple Provider, int Result)>();
+            observeDisconnect = (provider, hr) => disconnected.Add((provider, hr));
+
+            void CheckStale()
+            {
+                ChromeUiVerification.Require(captionProvider == null && root.ProviderOptions == default &&
+                    root.HostRawElementProvider == null && root.GetPropertyValue(NamePropertyId) == null &&
+                    root.GetPatternProvider(InvokePatternId) == null && root.FragmentRoot == null && root.GetRuntimeId() == null &&
+                    root.GetEmbeddedFragmentRoots() == null && root.GetFocus() == null &&
+                    root.Navigate(NavigateDirection.FirstChild) == null && root.Navigate(NavigateDirection.LastChild) == null &&
+                    root.ElementProviderFromPoint(point.X, point.Y) == null && root.BoundingRectangle.Equals(default(UiaRect)),
+                    "已销毁的 UIA 根仍在提供窗口或子节点");
+                foreach (var button in buttons)
+                {
+                    ChromeUiVerification.Require(button.ProviderOptions == default && button.HostRawElementProvider == null &&
+                        button.BoundingRectangle.Equals(default(UiaRect)) && button.FragmentRoot == null &&
+                        button.GetPropertyValue(IsOffscreenPropertyId) == null && button.GetPropertyValue(NamePropertyId) == null &&
+                        button.GetPropertyValue(ControlTypePropertyId) == null && button.GetPropertyValue(IsEnabledPropertyId) == null &&
+                        button.GetPatternProvider(InvokePatternId) == null && button.GetRuntimeId() == null &&
+                        button.GetEmbeddedFragmentRoots() == null && button.Navigate(NavigateDirection.Parent) == null &&
+                        button.Navigate(NavigateDirection.NextSibling) == null && button.Navigate(NavigateDirection.PreviousSibling) == null,
+                        "已销毁的 UIA 按钮仍可访问");
+                    button.Invoke();
+                }
+                ChromeUiVerification.Require(items.All(item => item.Bounds.IsEmpty), "销毁时无障碍按钮仍有屏幕坐标");
+            }
+
+            // Keep test failures inside managed code instead of throwing through WM_DESTROY.
+            Exception? duringDestroy = new InvalidOperationException("未收到 HandleDestroyed");
+            HandleDestroyed += (_, _) =>
+            {
+                try { CheckStale(); duringDestroy = null; }
+                catch (Exception e) { duringDestroy = e; }
+            };
+            DestroyHandle();
+            observeProviderCall = null; // The next calls deliberately use stale managed references directly on the MTA.
+            observeDisconnect = null;
+            if (duringDestroy != null) throw new InvalidOperationException("句柄销毁期间 UIA 守卫失效", duringDestroy);
+            ChromeUiVerification.Require(!IsHandleCreated, "DestroyHandle 后 HWND 仍存在");
+            ChromeUiVerification.Require(disconnected.Select(d => d.Provider).SequenceEqual(buttons.Cast<IRawElementProviderSimple>().Append(root)) &&
+                disconnected.All(d => d.Result == 0), $"UIA 断开结果 {string.Join(", ", disconnected.Select(d => $"0x{d.Result:X8}"))}");
+            return CheckStale;
+        }
     }
 }
